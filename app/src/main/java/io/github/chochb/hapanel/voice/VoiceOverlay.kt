@@ -116,7 +116,7 @@ object VoiceOverlay {
     }
 
     /** Edge glow: 4 dp line plus a soft inner gradient; THINK draws a bright segment running round the frame. */
-    private class EdgeView(ctx: Context) : View(ctx) {
+    internal class EdgeView(ctx: Context) : View(ctx) {
         private val d = ctx.resources.displayMetrics.density
         private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4 * d }
         private val glow = Paint()

@@ -388,12 +388,13 @@ object EntityFilterCardType : CardType {
             }
             return false
         }
+        val own = p.owned()  // ab 3.4.6b8 (HA-Panel#88): Anmeldungen der inneren Karte
         fun rebuild() {
             val now = ents.filter { matches(it) }
             val ids = now.map { it.optString("entity") }
             if (ids == shown) return
             shown = ids
-            box.removeAllViews()
+            box.removeAllViews(); p.release(own)
             if (now.isEmpty() && !card.optBoolean("show_empty", true)) { box.visibility = View.GONE; return }
             box.visibility = if (now.isEmpty()) View.GONE else View.VISIBLE
             val inner = JSONObject((card.optJSONObject("card") ?: JSONObject().put("type", "entities")).toString())
@@ -401,7 +402,7 @@ object EntityFilterCardType : CardType {
             // HA: state_color: true als Vorgabe für die innere Karte
             if (!inner.has("state_color")) inner.put("state_color", true)
             inner.put("entities", JSONArray().apply { now.forEach { put(JSONObject(it.toString()).apply { remove("state_filter"); remove("conditions") }) } })
-            Cards.create(inner, p)?.let { box.addView(it, FrameLayout.LayoutParams(MATCH, WRAP)) }
+            p.within(own) { Cards.create(inner, p) }?.let { box.addView(it, FrameLayout.LayoutParams(MATCH, WRAP)) }
         }
         for (e in ents) p.bind(e.optString("entity")) { box.post { rebuild() } }
         rebuild()

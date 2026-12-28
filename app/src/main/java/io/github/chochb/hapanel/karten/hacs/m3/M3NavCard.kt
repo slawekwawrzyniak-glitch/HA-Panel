@@ -313,8 +313,9 @@ object M3NavCard : CardType {
         }
         fun host(): FrameLayout = if (dock != null) overlay else f
 
+        val own = p.owned()  // ab 3.4.6b8 (HA-Panel#88): Anmeldungen der Karten im Blatt
         render = render@{
-            f.removeAllViews(); overlay.removeAllViews()
+            f.removeAllViews(); overlay.removeAllViews(); p.release(own)
             if (resolveBool(card.opt("hidden"))) return@render
             val lay = layout()
             if (M3.bool(lay, "hidden", false)) return@render
@@ -458,7 +459,7 @@ object M3NavCard : CardType {
                                 repeat(n - row.size) { addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = ctx.dpi(8) }) } },
                                 LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dpi(8) }) }
                         }
-                        if (sheetCards != null) for (i in 0 until sheetCards.length()) sheetCards.optJSONObject(i)?.let { c -> Cards.create(c, p)?.let { v -> addView(v, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dpi(8) }) } }
+                        if (sheetCards != null) for (i in 0 until sheetCards.length()) sheetCards.optJSONObject(i)?.let { c -> p.within(own) { Cards.create(c, p) }?.let { v -> addView(v, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dpi(8) }) } }
                     }
                     bar.background = null; bar.alpha = 1f
                     addView(bar, LinearLayout.LayoutParams(-1, barH))

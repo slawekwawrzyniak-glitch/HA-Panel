@@ -51,6 +51,15 @@ internal fun MainActivity.setupVoice() {
     // ab 3.3.9b3 (Int#59): Ladestand des eigenen Aktivworts an die Integration (Name in der Auswahl, Reparatur)
     CustomWakeWord.onStatus = { st -> reportVoiceCustom(st) }
     Voice.start(applicationContext)
+    // ab 3.4.6rc4: lokale Timer (ohne HA) wiederherstellen; Ablauf an die Integration melden (Ereignis hapanel_timer_finished)
+    VoiceTimers.onReport = { op, id, name, total, left ->
+        val c = client
+        if (c != null && connected && deviceId.isNotEmpty())
+            c.request(JSONObject().put("type", "hapanel/device/timer").put("device_id", deviceId).put("op", op).put("timer_id", id)
+                .put("name", name).put("duration", total).put("left", left)) { ok, _ -> if (!ok && op == "finished") AppLog.add("Timer-Ablauf nicht gemeldet (Integration zu alt?)") }
+    }
+    // Wiederherstellen erst nach dem ersten Aufbau (Symbolschrift, Mitteilungsfläche), sonst Absturz beim Start
+    handler.post { VoiceTimers.restore(applicationContext) }
     // ab 2.29 (HP-106): Spracheingabe für Textfelder
     Dictate.send = { m ->
         val c = client

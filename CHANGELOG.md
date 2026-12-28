@@ -3,6 +3,202 @@
 Per-card details: [changes.json](changes.json). Integration changes:
 [HA-Panel-Integration › CHANGELOG](https://github.com/chochb/HA-Panel-Integration/blob/main/CHANGELOG.md).
 
+## 3.4.7b1
+
+Beta. Works with integration 3.1.2 and later.
+
+### New features
+
+- **M3 Tasks Card** (`custom:m3-tasks-card`, also `custom:m3-tasks-card-vorab`): a to-do list in the M3 look, natively. Each row shows notes and due date; the check mark completes a task, tapping the row opens a sheet to edit title, notes, due date and time, or delete (with confirmation). The „+“ field adds a task directly, or opens the sheet when empty. Options `entity`, `name`, `icon`, `sort_by`, `show_header`, `show_add`, `show_notes`, `show_completed`, `accent_color` and the usual M3 look options.
+- **AppleHAsync Reminders Card** (`custom:apple-hasync-reminders-card`): the same lists in Home Assistant's look, with open and completed sections and an edit dialog. Options `entity`, `title`, `display_order`, `hide_completed`, `hide_create`, `hide_notes`; texts in English and German.
+- **Apple Reminders fields:** for lists of the AppleHAsync integration both cards also show priority, urgent, flag, location, repeat, link and tags, and can change priority and link. Other to-do lists show what the list supports. Only changed fields are written; if writing fails, the sheet stays open with a short message and a check mark springs back. If the integration can't be reached, notes are shown without the field lines below them.
+
+### Improvements
+
+- **Keyboard:** on Android 8–10 the keyboard no longer covers M3 sheets, and text fields inside cards scroll above the keyboard.
+
+## 3.4.6
+
+Stable release of 3.4.6b1–3.4.6rc4. Works with integration 3.1.2 and later; integration 3.2.7 is recommended (the new screensaver, touch area and timer options are set up there, and mirroring, *Start timer* and the timer end notification need it).
+
+### New features
+
+- **Voice timers as live activities:** a timer set by voice no longer puts its own dark pill over the dashboard. It appears like every other live activity – as a bar under the header or as a live badge – with name, countdown and progress, also on the screensaver. Tapping it shows *+5 min*, *Time left …* (slider, sets the remaining time) and *Stop*; the integration changes the running HA timer directly. Swiping it away collapses it into a badge, the timer keeps running.
+- **Timer end on the display:** the end comes as a notification on the display the timer was set on, with the display's timer settings (notification, sound, ringing until confirmed, glowing edge). Tapping or swiping it confirms it on every display.
+- **Local timers without voice and without HA:** gesture/key function *Start timer* and a *Start timer* row on the display's settings page. The timer runs entirely in the app – also without a connection to Home Assistant – with the same live activity and buttons, and survives an app restart. Automations start it with the integration action *Start timer* or the blueprint *HA Panel – Timer*; the end fires `hapanel_timer_finished`.
+- **Timers of other displays:** with *Show timers of other displays* (integration) a timer running on another display appears with the same live activity and buttons; the buttons change the timer where it runs.
+- **Screensaver source „Ambient“** (HP-153): calm Pixabay scenes as video loops and/or still images (clouds, sea, forest, aerial views, starry sky …), optionally following weather and time of day. Videos play muted in a loop and cross-fade like photos (device cache up to 300 MB, 720p on weak displays, otherwise 1080p); animated weather can run on the glass over the video.
+- **Screensaver „Dashboard page“: first tap switches** ([#90](https://github.com/chochb/HA-Panel/issues/90), off by default): the first tap on a card acts right away (e.g. switches a light) and ends the screensaver at the same time.
+- **Screensaver „Dashboard page“: weather on the glass** (off by default): the moving glass weather of the photo screensaver lies over the dimmed dashboard page; taps still reach the page. Weaker displays (Android < 9) draw half the particles at 20 fps.
+- **Timer Bar Card** (`custom:timer-bar-card`, [#91](https://github.com/chochb/HA-Panel/issues/91)): the remaining time of a timer as a bar, natively – single entity or card with `entities`, the usual bar/layout/format options and tap actions; besides HA timers any entity with `active_state` and `duration`/`start_time`/`end_time`/`remain_time`. Not yet: `mushroom`, `modifications`, `header_entity`, `bar_icon`.
+- **Larger touch area around small controls** (HP-157): a tap just next to a chip, badge, tile button or navigation bar counts as a tap on that element. *Normal* (default, at least 48 dp), *Large* (64 dp) or *Off*, per display.
+- **HOMEii Music Flow 6.5.2** ([#92](https://github.com/chochb/HA-Panel/issues/92)): `active_player_helper_follow` – a change of the active player helper selects that player in the card.
+
+### Improvements
+
+- **M3 media card like in the browser** (m3-cards 2.20): compact progress row with time, wave and remaining time (or „Live“), „+N“ next to the device name, `collapsible` (with `default_collapsed`, `fold_when_idle`, `collapse_state_entity`), live wave for streams, times past an hour like the original, `active_fill` with the cover colour.
+- **Button card sized like Home Assistant:** padding, icon size (40 % of the width), fonts and default grid size (6×2, icon only 3×1) as in HA. Layouts with buttons can get taller.
+- **Screensaver weather photos** (HP-156): the forecast photo is gone – weather photos always show the current weather.
+- **New notification options:** `behavior: duration` on an action (slider card, event carries `duration`), `actions_visible`, `edge_glow`, `sound_repeat` (up to 200, every 3 s), `sound: alarm | blip | chime | computer | robot | click`. Tapping a live activity without its own action shows or hides its buttons.
+
+### Optimizations
+
+- The ambient video pauses while the playback screensaver covers it completely.
+- Weather on the glass over the dashboard page draws fewer particles at a lower frame rate on weaker displays.
+
+### Bug fixes
+
+- **Memory kept growing with cards inside other cards** ([#88](https://github.com/chochb/HA-Panel/issues/88)): cards that a parent card rebuilds (cards in `custom_fields` of a button-card, entity filter, automatic area groups, M3 detail/navigation cards) kept every old copy until the view was rebuilt – e.g. a mini-graph-card inside a button-card could pile up hundreds of copies. Old copies are now released.
+- **Screensaver events & to-dos stayed empty after a Home Assistant restart:** rejected calendar/to-do subscriptions are now retried (after 10 s, then up to every 5 minutes).
+- **Timer list / voice satellite unavailable after an HA restart:** if Home Assistant opens the ESPHome connection but never finishes setting it up, the display closes it after 2 minutes and HA reconnects.
+- **ESPHome voice:** changing a wake word no longer resets wake word 2 to „No wake word“; wake word verification follows the change right away.
+- **stack-in-card with `mode`** ([#86](https://github.com/chochb/HA-Panel/issues/86)): no longer breaks the dashboard check in the integration.
+
+### Known issues
+
+- **Memory growth** ([#88](https://github.com/chochb/HA-Panel/issues/88)): the fix above removes one cause (cards inside cards that a parent rebuilds). In the original report the mini-graph-cards sit directly in horizontal stacks, which this fix does not touch – that case is still being checked.
+- **Ambient videos on weak displays:** on the Shelly X2 a video loop takes about three quarters of a CPU core (photos about half) and the display gets a few degrees warmer. If that is too much, set *Video quality › Still images only*.
+
+## 3.4.6rc4
+
+Release candidate. Works with integration 3.1.2 and later; mirroring, the action *Start timer* and the event `hapanel_timer_finished` need integration 3.2.7b3.
+
+### New features
+
+- **Local timers without voice and without HA:** new gesture/key function *Start timer* and a *Start timer* row on the display's settings page (Notifications card). A slider picks the duration, the timer runs entirely in the app – also without a connection to Home Assistant – as the same live activity as a voice timer, with *+5 min*, *Time left …* and *Stop*. It survives an app restart.
+- **Timer end on the display itself:** a local timer ends with the same end notification as a voice timer, following the display's timer settings (notification, sound, ringing, glowing edge). If HA is reachable the app reports the end (event `hapanel_timer_finished`).
+- **Timers of other displays:** with *Show timers of other displays* (integration) a timer running on another display appears with the same live activity and buttons, the display name underneath. The buttons change the timer where it runs.
+- **Start from automations:** the integration action *Start timer* (and the blueprint *HA Panel – Timer*) starts the same local timer.
+
+### Bug fixes
+
+- **Timer list / voice satellite unavailable after an HA restart:** if Home Assistant opens the ESPHome connection but never finishes setting it up (a race in HA during startup), the display now closes that connection after 2 minutes and HA reconnects by itself. Before, the timer list and the satellite stayed unavailable until the next disconnect.
+
+## 3.4.6rc3
+
+Release candidate. Works with integration 3.1.2 and later; the timer buttons in a running timer need integration 3.2.7b1.
+
+### Improvements
+
+- **Change a running voice timer:** tapping the live activity of a running timer (bar, expanded badge or on the screensaver) shows *+5 min*, *Time left …* (slider card, sets the remaining time) and *Stop*. Before, buttons only appeared once the timer had ended. In general, tapping a live activity without its own tap action or entity now shows or hides its buttons; on the screensaver they show right away.
+- **Timer end sound per display:** the integration can now switch the display sound at the timer end off or pick it (system sound, alarm or one of the voice assistant tones).
+- **Timer end without buttons:** an ended timer is done – the end notification (integration 3.2.7b1) only shows that it has ended. Tapping or swiping it confirms it and it disappears on every display; extending is done while the timer is running.
+
+### New notification options
+
+- `sound_repeat` up to 200 (every 3 s, i.e. 10 min) – the integration's *until confirmed* ringing; tapping or swiping the notification ends it.
+- `sound: alarm` plays the alarm sound (about 3 s), `sound: blip | chime | computer | robot | click` one of the voice assistant tones.
+
+## 3.4.6rc2
+
+Release candidate. Works with integration 3.1.2 and later; the timer end notification needs integration 3.2.6b9.
+
+### Improvements
+
+- **Voice timers as live activities:** a timer set by voice (e.g. "pizza timer 5 minutes") no longer puts its own dark pill top right over the dashboard. It now appears like every other live activity – as a bar under the header or as a live badge, depending on *Notifications › Live activities* – with name, countdown and progress, also on the screensaver. Swiping it away collapses it into a badge; the timer keeps running. Paused timers show the time left.
+- **Timer end as notification with buttons:** the big message in the middle of the screen is gone. The integration now sends the end as a live notification to the display the timer was set on, with *+5 min*, *Duration …* (small card with a slider) and *Done*. The same buttons work in any notification from automations, scripts or the blueprint.
+- **Buttons on the screensaver:** a notification with visible buttons (e.g. timer end) stays open for 30 s after tapping its badge on the screensaver (before: 8 s), so *Done* can be pressed without leaving the screensaver.
+
+### New notification options
+
+- `behavior: duration` on an action: tapping it opens a small card with a duration slider; the action event carries `duration` (seconds).
+- `actions_visible: true`: show the buttons right away instead of on hold.
+- `edge_glow: true` or a colour: the screen edge pulses like the voice edge glow while the notification is open.
+- `sound_repeat: n`: play the notification sound n times (every 3 s) while the notification is open.
+
+## 3.4.6rc1
+
+Release candidate. Works with integration 3.1.2 and later.
+
+### Bug fixes
+
+- **M3 media card looked different from the browser** (m3-cards 2.20): in the compact layout the time, the progress wave and the remaining time (or a "Live" field) now share one row with the output and library buttons, as in the original. "+N" for further players sits next to the device name instead of floating over the skip button. `collapsible` works: a chevron at the end of the row folds the playing card to the mini row (remembered per card, or in `collapse_state_entity`; `default_collapsed`, `fold_when_idle`). Live streams show a short wave travelling along the bar instead of an empty track. Times past an hour read like the original (66:07 instead of 1:06:07). `active_fill` fills the card with the cover colour at 45 % and opaque, also on glass themes, and a black-and-white cover gives its grey instead of the default lilac.
+
+## 3.4.6b9
+
+Beta. Works with integration 3.1.2 and later.
+
+### New features
+
+- **Timer Bar Card** (`custom:timer-bar-card`, #91): the remaining time of a timer as a thin bar, natively. One entity (a bare row like the original) or a card with `entities` (title, `compressed`, `filter`, `show_empty`). Options `invert`, `layout` (`hide_name`, `full_row`), `bar_height`, `bar_radius`, `bar_width`, `bar_background`, `bar_foreground`, `bar_direction`, `text_width`, `resolution`, `format`, icons per state, `translations` and tap/hold/double tap. Besides HA timers also any entity with `active_state` and `duration`/`start_time`/`end_time`/`remain_time` (attribute, other entity, state or fixed value, with `units`). Not yet: `mushroom`, `modifications`, `header_entity`, `bar_icon`.
+
+## 3.4.6b8
+
+Beta. Works with integration 3.1.2 and later.
+
+### Bug fixes
+
+- **Memory kept growing with cards inside other cards** (#88): cards that a parent card builds again and again – cards in `custom_fields` of a button-card, the inner card of an entity filter, the automatic area groups, the control card of an M3 detail card and the cards in an M3 navigation sheet – kept every old copy registered until the view was rebuilt. A mini-graph-card inside a button-card that redraws on every state change could pile up hundreds of copies with their history within hours, until Android stopped the app. Old copies are now released before the parent draws again.
+
+## 3.4.6b7
+
+Beta. Works with integration 3.1.2 and later (setting „Weather on the glass“ from integration 3.2.6b5).
+
+### New features
+
+- **Screensaver „Dashboard page“: weather on the glass** (off by default): the moving glass weather of the photo screensaver (rain drops running down, snow, fog, hail, lightning, sun, stars) now also lies over the dimmed dashboard page, following the screensaver's weather entity and the time of day. Taps still reach the page, including *First tap switches*. Weaker displays (Android < 9) draw half the particles at 20 frames per second.
+
+## 3.4.6b6
+
+Beta. Works with integration 3.1.2 and later (setting „First tap switches“ from integration 3.2.6b4).
+
+### New features
+
+- **Screensaver „Dashboard page“: first tap switches** (#90, off by default): the page stays visible while the screensaver only dims it, so with this option the first tap on a card acts right away (e.g. switches a light) and ends the screensaver at the same time; the page does not change. Live badges and activities on the screensaver keep their own tap. Clock and photo screensavers and a dark screen still only wake up on the first tap.
+
+## 3.4.6b5
+
+Beta. Works with integration 3.1.2 and later.
+
+### New features
+
+- **HOMEii Music Flow: follow the active player helper** (card 6.5.2): with `active_player_helper_follow: true`, a change of the `input_text` helper set in `active_player_helper_entity` (e.g. from an automation or another dashboard) selects that player in the card, if it is shown and available. Playback and queues stay untouched; empty, unknown, unavailable or excluded values are ignored. The display still does not write the helper itself.
+
+### Bugfixes
+
+- **stack-in-card with `mode`** (#86): a dashboard with a `custom:stack-in-card` that sets `mode` no longer fails the dashboard check in the integration (`'list' object has no attribute 'get'`); the card's capability entry now uses the same value format as all other cards.
+
+## 3.4.6b4
+
+Beta. Works with integration 3.1.2 and later (source „Ambient“ from integration 3.2.6b2).
+
+### New features
+
+- **Screensaver source „Ambient“** (HP-153): calm Pixabay scenes as **video loops** and/or **still images** (clouds, sea, forest, aerial views, starry sky …), optionally following the current weather and time of day. Videos play muted in an endless loop, fill the screen and cross-fade like photos; the display keeps up to 300 MB of them in its own cache. The video pauses while the playback screensaver covers it completely (cover background). Animated weather can run on the glass over the video (without refraction). Video quality automatic: 720p on weak displays (Android 8, screens up to 1440 px, low RAM), otherwise 1080p.
+- Video playback on the Shelly X2 has only been tested in the emulator so far, not measured on the device (CPU, heat). If it struggles, set *Video quality › Still images only* in the integration.
+
+## 3.4.6b3
+
+Beta. Works with integration 3.1.2 and later (setting „Larger touch area“ from integration 3.2.6b1).
+
+### New features
+
+- **Larger touch area around small controls** (HP-157): a tap just next to a small element (chip, badge, button in a tile, navigation bar) now counts as a tap on that element instead of the card behind it. *Normal* (default): at least 48 dp, up to 12 dp around the element; *Large*: at least 64 dp, up to 20 dp; *Off*. A separate button next to it keeps its own tap, swiping and scrolling are unchanged. Per display in the integration (Dashboard › Controls) or on the display's settings page. Diagnosis: `--ez tap_debug true` shows small controls (red) and their touch areas (green).
+
+### Improvements
+
+- **Screensaver weather photos** (HP-156): the forecast photo (today/tomorrow) is gone – weather photos always show the current weather.
+
+### Bugfixes
+
+- **ESPHome voice**: changing a wake word in Home Assistant no longer resets the second wake word to "No wake word"; wake word verification follows the change right away.
+
+## 3.4.6b2
+
+Beta. Works with integration 3.1.2 and later.
+
+### Bugfixes
+
+- **Screensaver events & to-dos stayed empty after a Home Assistant restart**: right after a restart Home Assistant rejects calendar and to-do subscriptions while the calendar integration (e.g. CalDAV/iCloud) is still loading ("entity not found"). The app did not try again, so the list stayed empty until the screensaver was rebuilt. Rejected sources are now retried after 10 s, then less often (up to every 5 minutes) as long as the screensaver shows them.
+
+## 3.4.6b1
+
+Beta. Works with integration 3.1.2 and later.
+
+### Improvements
+
+- **Button card** sized like Home Assistant: padding of 4 % of the card width, icon 40 % of the card width (`icon_height` sets the height, at most 40 % of the width), in fixed grid rows at most 80 % of the inner height; name and state in Home Assistant's font sizes. Default grid size like Home Assistant: 6×2 with name or state, 3×1 icon only. Buttons in stacks and wide columns were much flatter before. Layouts with buttons can get taller.
+
 ## 3.4.5
 
 Stable release of 3.4.5b1–3.4.5b9. Works with integration 3.1.2 and later; integration 3.2.5 is recommended (the new screensaver and live badge options are set up there).

@@ -197,6 +197,11 @@
     <string name="timer_duration" formatted="false">"Durée"</string>
     <string name="timer_name" formatted="false">"Nom"</string>
     <string name="timer_start" formatted="false">"Démarrer"</string>
+    <string name="timer_start_title" formatted="false">"Démarrer un minuteur"</string>
+    <string name="timer_plus5" formatted="false">"+5 min"</string>
+    <string name="timer_stop" formatted="false">"Arrêter"</string>
+    <string name="timer_remaining" formatted="false">"Temps restant"</string>
+    <string name="timer_apply" formatted="false">"Appliquer"</string>
     <string name="timer_unavailable" formatted="false">"Indisponible"</string>
     <string name="timer_entity_missing" formatted="false">"Indiquez une entité du domaine timer_list"</string>
     <string name="tbl_battery_discharged" formatted="false">"Batterie déchargée"</string>
@@ -226,4 +231,6 @@
     <string name="timer_default" formatted="false">"Minuteur"</string>
     <string name="timer_done" formatted="false">"%1$s terminé"</string>
     <string name="timer_tap_close" formatted="false">"Touchez pour fermer"</string>
+    <string name="timer_voice" formatted="false">"Minuteur vocal"</string>
+    <string name="timer_paused" formatted="false">"En pause"</string>
 </resources>

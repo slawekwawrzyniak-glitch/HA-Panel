@@ -64,18 +64,19 @@ object AutoDash {
         val tiles = hp.optJSONObject("tiles") ?: JSONObject()
         val box = FrameLayout(p.act)
         var shown: List<String>? = null
+        val own = p.owned()  // ab 3.4.6b8 (HA-Panel#88): Anmeldungen des letzten Aufbaus
         fun rebuild() {
             val now = byLastChanged(p, all.filter(relevant))
             if (now == shown) return
             shown = now
-            box.removeAllViews()
+            box.removeAllViews(); p.release(own)
             box.visibility = if (now.isEmpty()) View.GONE else View.VISIBLE
             if (now.isEmpty()) return
             val col = LinearLayout(p.act).apply { orientation = LinearLayout.VERTICAL }
-            heading(hp, now)?.let { h -> Cards.create(h, p)?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) } }
+            heading(hp, now)?.let { h -> p.within(own) { Cards.create(h, p) }?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) } }
             val grid = JSONObject().put("type", "grid").put("square", false).put("columns", gridColumns(p))
                 .put("cards", JSONArray().apply { now.forEach { id -> put(tiles.optJSONObject(id) ?: JSONObject().put("type", "tile").put("entity", id)) } })
-            Cards.create(grid, p)?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = p.act.dpi(8) }) }
+            p.within(own) { Cards.create(grid, p) }?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = p.act.dpi(8) }) }
             box.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
         }
         for (id in all) p.bind(id) { box.post { rebuild() } }
@@ -164,6 +165,7 @@ object Simon42ClimateGroupCard : CardType {
         val cards = hp.optJSONArray("cards") ?: JSONArray()
         val box = FrameLayout(p.act)
         var shown: List<String>? = null
+        val own = p.owned()  // ab 3.4.6b8 (HA-Panel#88): Anmeldungen des letzten Aufbaus
         fun member(id: String): Boolean {
             val st = p.state(id) ?: return type == "off"
             return group(st.state, st.attrs.opt("hvac_action") as? String) == type
@@ -172,21 +174,21 @@ object Simon42ClimateGroupCard : CardType {
             val now = all.filter(::member)
             if (now == shown) return
             shown = now
-            box.removeAllViews()
+            box.removeAllViews(); p.release(own)
             box.visibility = if (now.isEmpty()) View.GONE else View.VISIBLE
             if (now.isEmpty()) return
             val keep = now.toSet()
             val col = LinearLayout(p.act).apply { orientation = LinearLayout.VERTICAL }
-            AutoDash.heading(hp, now)?.let { h -> Cards.create(h, p)?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) } }
+            AutoDash.heading(hp, now)?.let { h -> p.within(own) { Cards.create(h, p) }?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) } }
             // Blöcke: Bereichs-Überschrift (optional) + Kacheln bis zur nächsten Überschrift
             var head: JSONObject? = null
             var tiles = JSONArray()
             fun flush() {
                 if (tiles.length() == 0) return
-                head?.let { h -> Cards.create(h, p)?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = p.act.dpi(8) }) } }
+                head?.let { h -> p.within(own) { Cards.create(h, p) }?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = p.act.dpi(8) }) } }
                 // wie HA: Kachel in der Abschnittsspalte = 6 von 12 Rasterspalten → 2 nebeneinander
                 val grid = JSONObject().put("type", "grid").put("square", false).put("columns", 2).put("cards", tiles)
-                Cards.create(grid, p)?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = p.act.dpi(8) }) }
+                p.within(own) { Cards.create(grid, p) }?.let { col.addView(it, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = p.act.dpi(8) }) }
                 tiles = JSONArray()
             }
             for (i in 0 until cards.length()) {

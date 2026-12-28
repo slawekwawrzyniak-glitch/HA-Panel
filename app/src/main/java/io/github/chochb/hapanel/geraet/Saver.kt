@@ -54,6 +54,11 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
     private val targets = mutableListOf<Pair<View, String>>()
     /** ab 2.27 (HP-102): bewegtes Wetter über dem Foto */
     private var fx: WeatherFx? = null
+    /** ab 3.4.6b7: Glas-Wetter über der Dashboard-Seite (Schoner-Inhalt „dashboard“, page_weather) */
+    private var pageFx: WeatherFx? = null
+    private val pageFxTick = object : Runnable {
+        override fun run() { act?.let { updatePageFx(it) }; handler.postDelayed(this, 60_000L) }
+    }
     /** ab 2.30: Bildentitäten als Raster (Entität → Bildfeld) */
     private val gridViews = mutableListOf<Pair<String, ImageView>>()
     private val gridTick = object : Runnable {
@@ -67,7 +72,7 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
     private val LEGACY = setOf("zufall", "random", "picsum", "wetter", "weather")
 
     /** ab 2.30: Fotoquelle; ohne photo_source (Integration vor 0.63.0) aus der alten Liste abgeleitet */
-    private fun source(): String = cfg.optString("photo_source").takeIf { it in setOf("weather", "motif", "own", "entities") } ?: run {
+    private fun source(): String = cfg.optString("photo_source").takeIf { it in setOf("weather", "motif", "own", "entities", "ambient") } ?: run {
         val l = cfg.optString("photos").lines().map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         when {
             l.any { it == "wetter" || it == "weather" } -> "weather"
@@ -153,6 +158,9 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
     private val agendaEvents = HashMap<String, List<Agenda.Item>>()
     private val agendaTodos = HashMap<String, List<Agenda.Item>>()
     private val agendaSubs = mutableListOf<Int>()
+    /** Abo-ID → (Entität, Versuch), für neue Versuche nach Ablehnung (ab 3.4.6b2) */
+    private val agendaTry = HashMap<Int, Pair<String, Int>>()
+    private val AGENDA_RETRY_MS = longArrayOf(10_000, 10_000, 20_000, 30_000, 60_000, 120_000, 300_000)
     private var agendaSig: String? = null
     private var agendaDay = 0L
     private val agendaTick = Runnable { renderAgenda() }
@@ -193,6 +201,8 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         autoPlaying = playing
     }
     private var photo: ImageView? = null
+    /** ab 3.4.6 (HP-153): Video-Ebene der Quelle „Ambient“ (über den Bildebenen, unter Wetter und Inhalten) */
+    private var video: AmbientVideo? = null
     /** ab 2.20: zweite Ebene zum Überblenden; die Bilder wechseln zwischen [photo] (sichtbar) und [photoNext] */
     private var photoNext: ImageView? = null
     private var caption: TextView? = null
@@ -279,8 +289,8 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         cfg = c
         a.getSharedPreferences("screen", Context.MODE_PRIVATE).edit().putString("saver", c.toString()).apply()
         photos.clear(); shownUrl = null; kenBurns?.cancel(); kenBurns = null; lastKey = ""; lastChange = 0L
-        pxCache.clear(); wxChosen.clear()  // ab 2.29b10: neue Einstellungen (z. B. Motiv) sofort wirksam
-        val shown = root != null || prevView != null
+        pxCache.clear(); wxChosen.clear(); amCache.clear()  // ab 2.29b10: neue Einstellungen (z. B. Motiv) sofort wirksam
+        val shown = root != null || prevView != null || pageFx != null
         if (shown) hide(a, restore = false)
         Screen.configureSaver(c)
         if (shown && Screen.saverShown) show(a)
@@ -294,6 +304,7 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         if (cfg.optString("content") == "dashboard") {
             val v = cfg.optString("view")
             if (v.isNotEmpty() && prevView == null) { prevView = a.viewIndex; a.navigate("/${a.dashboardId()}/$v") }
+            showPageFx(a)
             return
         }
         if (root != null) return
@@ -339,7 +350,9 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
             r.addView(photo, FrameLayout.LayoutParams(-1, -1))
             r.addView(photoNext, FrameLayout.LayoutParams(-1, -1))
             // ab 2.27 (HP-102): Ebene für Wetterfotos – Tageszeit-Tönung, mit „Bewegtes Wetter“ auch Regen, Schnee usw.
-            if (source() == "weather") fx = WeatherFx(a, weatherFx()).also {
+            // ab 3.4.6 (HP-153): Ambient – Videos über den Bildebenen; Standbilder nutzen weiter photo/photoNext
+            if (source() == "ambient") video = AmbientVideo(a).also { it.hiddenBy = { music?.opaque == true }; r.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+            if (source() == "weather" || ambientWeather()) fx = WeatherFx(a, weatherFx()).also {
                 // ab 2.51b1: Foto je Wetter einfärben (Regen entsättigt/dunkler, Sonne kräftiger), gilt für beide Bildebenen
                 it.onFilter = { f -> photo?.colorFilter = f; photoNext?.colorFilter = f }
                 it.hiddenBy = { music?.opaque == true }
@@ -523,31 +536,6 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         // shownUrl setzen, dann hielt showPhoto das (nie geladene) Bild für sichtbar und der Schoner blieb bis zu 15 min schwarz
         shownUrl = null; lastChange = 0L; lastKey = ""; lastCond = null
         if (photosMode) startPhotos(a, maxOf(dm.widthPixels, dm.heightPixels))
-        r.post { VoiceTimers.place() }
-    }
-
-    /** ab 3.4b3: Flächen, die der Schoner gerade belegt (Uhr, Wetter, Badges, Musik …) samt Rand der Hinterlegung;
-     *  null = kein eigener Schoner sichtbar. Fotos, Effekte und Hinterlegung (bildschirmfüllend) zählen nicht. */
-    fun occupied(): List<android.graphics.Rect>? {
-        val r = root?.takeIf { it.isAttachedToWindow && it.isShown && it.width > 0 } ?: return null
-        val m = (minOf(r.width, r.height) * 0.03f).toInt()
-        val limit = r.width.toLong() * r.height / 2
-        val out = ArrayList<android.graphics.Rect>()
-        fun add(v: View) {
-            val q = android.graphics.Rect()
-            if (v.width > 0 && v.height > 0 && v.getGlobalVisibleRect(q) && q.width().toLong() * q.height() < limit) { q.inset(-m, -m); out += q }
-        }
-        fun walk(v: View) {
-            if (v.visibility != View.VISIBLE || v.alpha < 0.05f) return
-            when {
-                v in cellViews -> add(v)
-                v is ViewGroup -> for (i in 0 until v.childCount) walk(v.getChildAt(i))
-                v is TextView && v.text.isNullOrBlank() -> {}
-                else -> add(v)
-            }
-        }
-        walk(r)
-        return out
     }
 
     private fun lp(top: Float) = LinearLayout.LayoutParams(-2, -2).apply { topMargin = top.toInt() }
@@ -569,6 +557,7 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
 
     fun hide(a: MainActivity, restore: Boolean = true) {
         if (previewRestore != null) { finishPreview("cancelled"); return }
+        hidePageFx()
         removeView()
         val pv = prevView
         prevView = null
@@ -581,16 +570,53 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         handler.removeCallbacks(tick); handler.removeCallbacks(nextPhoto); handler.removeCallbacks(gridTick)
         val c = act?.client
         watches.forEach { c?.unsubscribe(it) }; watches.clear()
-        handler.removeCallbacks(agendaTick); agendaSubs.forEach { c?.unsubscribe(it) }; agendaSubs.clear()
+        handler.removeCallbacks(agendaTick); agendaSubs.forEach { c?.unsubscribe(it) }; agendaSubs.clear(); agendaTry.clear()
         agendaBox = null; agendaC = null; agendaLook = null; agendaTargets.clear(); agendaEvents.clear(); agendaTodos.clear()
         val had = root != null
         root?.let { (it.parent as? ViewGroup)?.removeView(it) }
         music = null; lastBadges = null
         root = null; content = null; clockText = null; clockView = null; dateText = null; clockDateText = null; weatherText = null; weatherIcon = null; photo = null; photoNext = null; caption = null; scrim = null; fx = null; cellViews = emptyList()
+        video?.release(); video = null
         infoRows.clear(); mediaRows.clear(); targets.clear(); kenBurns?.cancel(); kenBurns = null; shownUrl = null
         gridViews.clear(); entItem = null; paused = false; pauseMark = null; history.clear(); pinUrl = null
-        if (had) VoiceTimers.place()
         if (had && !isPreview) Notifications.detachSaver()
+    }
+
+    /**
+     * ab 3.4.6b7: Glas-Wetter (Regen, Schnee, Nebel … an der Scheibe) über der gedimmten Dashboard-Seite.
+     * Nimmt keine Berührung an (Tippen geht an die Seite bzw. an Screen.onTouch), Tönung nur leicht.
+     */
+    private fun showPageFx(a: MainActivity) {
+        if (pageFx != null || !cfg.optBoolean("page_weather") || cfg.optString("weather").isEmpty()) return
+        val host = a.findViewById<ViewGroup>(android.R.id.content) ?: return
+        val f = WeatherFx(a, true).apply { isClickable = false; isFocusable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO; photoMatchesPhase = true }
+        host.addView(f, FrameLayout.LayoutParams(-1, -1))
+        pageFx = f
+        updatePageFx(a)
+        handler.removeCallbacks(pageFxTick); handler.postDelayed(pageFxTick, 60_000L)
+    }
+
+    /** Nach setContentView (Seitenwechsel, Neuaufbau) wieder obenauf legen – setContentView nimmt alle Kinder weg. */
+    fun reattachPageFx(a: MainActivity) {
+        val f = pageFx ?: return
+        val host = a.findViewById<ViewGroup>(android.R.id.content) ?: return
+        if (f.parent === host && host.indexOfChild(f) == host.childCount - 1) return
+        (f.parent as? ViewGroup)?.removeView(f)
+        host.addView(f, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun updatePageFx(a: MainActivity) {
+        val f = pageFx ?: return
+        val cond = testNow() ?: condNow(a)
+        val coarse = PhotoPhase.coarse(phaseNow(a, cond))
+        val night = coarse == "night" || cond == "clear-night"
+        f.night = night; f.phase = if (night) "night" else coarse; f.cond = cond
+    }
+
+    private fun hidePageFx() {
+        handler.removeCallbacks(pageFxTick)
+        pageFx?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        pageFx = null
     }
 
     /** Schoner-Einstellungen agenda_* im Format der Karte. null = keine Kalender/To-do-Listen gewählt. */
@@ -610,25 +636,57 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
     private fun subscribeAgenda() {
         val c = agendaC ?: return
         val cl = act?.client ?: return
-        agendaSubs.forEach { cl.unsubscribe(it) }; agendaSubs.clear()
+        agendaSubs.forEach { cl.unsubscribe(it) }; agendaSubs.clear(); agendaTry.clear()
+        c.calendars.forEach { (ent, _) -> subscribeAgendaSource(ent, 0) }
+        for (ent in c.todos) subscribeAgendaSource(ent, 0)
+    }
+
+    /** Ein Kalender- oder To-do-Abo anlegen; [attempt] zählt die Wiederholungen nach Ablehnung. */
+    private fun subscribeAgendaSource(ent: String, attempt: Int) {
+        val c = agendaC ?: return
+        val cl = act?.client ?: return
         val zone = HaTime.zone()
-        c.calendars.forEachIndexed { i, (ent, colName) ->
-            val col = Agenda.calendarColor(i, colName)
+        val ci = c.calendars.indexOfFirst { it.first == ent }
+        val id = if (ci >= 0) {
+            val col = Agenda.calendarColor(ci, c.calendars[ci].second)
             cl.subscribe(Agenda.calendarPayload(ent, c, zone)) { ev ->
                 val l = Agenda.parseEvents(ev, ent, col, zone)
                 handler.post { if (agendaC != null) { agendaEvents[ent] = l; renderAgenda() } }
-            }.takeIf { it >= 0 }?.let { agendaSubs += it }
-        }
-        for (ent in c.todos) cl.subscribe(Agenda.todoPayload(ent)) { ev ->
+            }
+        } else cl.subscribe(Agenda.todoPayload(ent)) { ev ->
             val l = Agenda.parseTodos(ev, ent, zone)
             handler.post { if (agendaC != null) { agendaTodos[ent] = l; renderAgenda() } }
-        }.takeIf { it >= 0 }?.let { agendaSubs += it }
+        }
+        if (id >= 0) { agendaSubs += id; agendaTry[id] = ent to attempt }
+    }
+
+    /**
+     * ab 3.4.6b2: HA hat ein Kalender-/To-do-Abo abgelehnt. Typisch direkt nach einem HA-Neustart, solange
+     * die Kalender-Integration (z. B. CalDAV/iCloud) noch lädt („entity not found“). Bis 3.4.6b1 blieb die
+     * Liste dann leer, bis der Schoner neu aufgebaut wurde. Jetzt: neuer Versuch nach 10 s, dann länger
+     * werdend bis 5 min, solange der Schoner diese Quelle zeigt. false = kein Agenda-Abo.
+     */
+    fun agendaSubscriptionFailed(id: Int, error: JSONObject): Boolean {
+        val (ent, attempt) = agendaTry.remove(id) ?: return false
+        agendaSubs.remove(id)
+        val text = error.optString("message").ifEmpty { error.optString("code", "?") }
+        if (error.optString("code") == "unauthorized") { AppLog.add("Termine: Abo ohne Berechtigung ($ent): $text"); return true }
+        val delay = AGENDA_RETRY_MS.getOrElse(attempt) { AGENDA_RETRY_MS.last() }
+        AppLog.add("Termine: Abo abgelehnt ($ent), neuer Versuch in ${delay / 1000} s: $text")
+        val cfgNow = agendaC
+        val cl = act?.client
+        handler.postDelayed({
+            val c = agendaC
+            if (c === cfgNow && c != null && act?.client === cl && (c.todos.contains(ent) || c.calendars.any { it.first == ent }))
+                subscribeAgendaSource(ent, attempt + 1)
+        }, delay)
+        return true
     }
 
     /** Nach Neuverbinden: Abos der alten Verbindung sind weg (HaClient leert die Handler). */
     fun reconnected() {
         if (agendaC == null) return
-        agendaSubs.clear(); subscribeAgenda()
+        agendaSubs.clear(); agendaTry.clear(); subscribeAgenda()
     }
 
     /** Neu zeichnen nur bei neuen Daten und zum nächsten Wechselzeitpunkt (kein Minutentakt), Tageswechsel holt neu. */
@@ -677,7 +735,7 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
             if (cond != lastCond) {
                 val first = lastCond == null
                 lastCond = cond
-                if (!first && cond != null && source() == "weather" && photo != null && testNow() == null) {
+                if (!first && cond != null && (source() == "weather" || ambientWeather()) && photo != null && testNow() == null) {
                     if (changeWeather()) handler.post { showPhoto() } else fx?.cond = cond
                 }
             }
@@ -875,10 +933,10 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         if (gridViews.isNotEmpty()) { gridTick.run(); return }
         if (photos.isNotEmpty()) { showPhoto(); return }
         when (source()) {
-            // genau zwei Wetterfotos im Wechsel: jetzt und Tagesvorhersage (ab 18 Uhr: morgen); „bei Wetteränderung“ nur jetzt
-            // ab 2.33b3: Vorhersage-Bild nur mit Schalter forecast_photo (vorher immer mit „Nach Zeit“)
-            "weather" -> { photos += "wx:now"; if (changeTimer() && cfg.optBoolean("forecast_photo", false)) photos += "wx:day"; showPhoto(); return }
+            // ab 3.4.6b3 (HP-156): nur noch das Wetterfoto zum jetzigen Wetter, das Vorhersage-Bild (forecast_photo) ist entfallen
+            "weather" -> { photos += "wx:now"; showPhoto(); return }
             "motif" -> { photos += "mo:"; showPhoto(); return }
+            "ambient" -> { photos += "am:"; showPhoto(); return }
             "entities" -> { photos.addAll(photoEntities().map { "ent:$it" }); showPhoto(); return }
         }
         val src = cfg.optString("photos").lines().map { it.trim() }
@@ -958,6 +1016,43 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         val req = JSONObject().put("type", "hapanel/device/motif_photos").put("topics", org.json.JSONArray(topics)).put("orientation", orient)
         phase?.let { req.put("phase", it) }
         pixabay(a, "topic|${topics.joinToString(",")}|$orient|$phase", "Motiv-Fotos Pixabay", req, cb)
+    }
+
+    /** ab 3.4.6 (HP-153): Ambient folgt dem Wetter (Schalter, braucht Wetter-Entität). */
+    private fun ambientWeather(): Boolean = source() == "ambient" && cfg.optBoolean("ambient_weather", true) && cfg.optString("weather").isNotEmpty()
+
+    /** Videobreite: 720p auf schwachen Displays (Android < 9, ≤ 1440 px, wenig RAM), sonst 1080p; fest wählbar. */
+    private fun ambientWidth(a: MainActivity): Int = when (cfg.optString("ambient_quality")) {
+        "720" -> 1280
+        "1080" -> 1920
+        else -> {
+            val dm = a.resources.displayMetrics
+            val low = (a.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+            if (android.os.Build.VERSION.SDK_INT < 28 || maxOf(dm.widthPixels, dm.heightPixels) <= 1440 || low) 1280 else 1920
+        }
+    }
+
+    private val amCache = HashMap<String, Pair<Long, List<JSONObject>>>()
+
+    /** ab 3.4.6 (HP-153): Ambient-Liste (Videos/Standbilder) über die Integration, 3 h zwischengespeichert. */
+    private fun ambientMedia(a: MainActivity, cond: String?, cb: (List<JSONObject>) -> Unit) {
+        val orient = orientation(a)
+        val width = ambientWidth(a)
+        val kind = if (cfg.optString("ambient_quality") == "photo") "photo" else cfg.optString("ambient_kind", "mix")
+        val phase = if (changePhase() || ambientWeather() || testPhaseNow() != null) phaseNow(a, cond) else null
+        val k = "$cond|$phase|$orient|$width|$kind"
+        amCache[k]?.let { if (System.currentTimeMillis() - it.first < 3 * 3600_000L && it.second.isNotEmpty()) { cb(it.second); return } }
+        val c = a.client
+        val req = JSONObject().put("type", "hapanel/device/ambient_media").put("device_id", a.deviceId).put("max_width", width)
+            .put("kind", kind).put("orientation", orient)
+        cond?.let { req.put("condition", it) }
+        phase?.let { req.put("phase", it) }
+        if (c == null || a.deviceId.isEmpty() || c.request(req) { ok, msg ->
+                val arr = if (ok) msg.optJSONObject("result")?.optJSONArray("media") else null
+                if (!ok) AppLog.add("Ambient Pixabay: ${msg.optJSONObject("error")?.optString("message")}")
+                val list = (0 until (arr?.length() ?: 0)).mapNotNull { i -> arr!!.optJSONObject(i)?.takeIf { it.optString("url").startsWith("/api/hapanel/") } }
+                handler.post { if (list.isNotEmpty()) amCache[k] = System.currentTimeMillis() to list.shuffled(); cb(amCache[k]?.second ?: emptyList()) }
+            } < 0) cb(emptyList())
     }
 
     /** Pixabay-Treffer über die Integration (Schlüssel bleibt in HA, Bilder liefert HA aus), 3 h zwischengespeichert. */
@@ -1129,7 +1224,7 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         val a = act ?: return
         paused = !paused
         if (paused) {
-            handler.removeCallbacks(nextPhoto); kenBurns?.pause()
+            handler.removeCallbacks(nextPhoto); kenBurns?.pause(); video?.pause()
             val t = TextView(a).apply {
                 typeface = Mdi.typeface; text = Mdi.glyph("mdi:pause-circle-outline") ?: "II"
                 textSize = 28f; setTextColor(0xE6FFFFFF.toInt()); setShadowLayer(8f, 0f, 1f, 0x99000000.toInt())
@@ -1139,7 +1234,7 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
             pauseMark = t
         } else {
             pauseMark?.let { r.removeView(it) }; pauseMark = null
-            kenBurns?.resume()
+            kenBurns?.resume(); video?.resume()
             showPhoto()
         }
     }
@@ -1147,7 +1242,7 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
     /** ab 2.30b6: Wetter testen (Konfigseite): Zustand für 2 Minuten statt des echten Wetters, leer = Ende */
     private var testCond: String? = null
     private var testUntil = 0L
-    private val testEnd = Runnable { testCond = null; if (root != null) { forceNew = true; showPhoto() } }
+    private val testEnd = Runnable { testCond = null; act?.let { updatePageFx(it) }; if (root != null) { forceNew = true; showPhoto() } }
 
     fun testWeather(cond: String?) {
         handler.removeCallbacks(testEnd)
@@ -1155,6 +1250,7 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         testUntil = System.currentTimeMillis() + TEST_MS
         if (testCond != null) handler.postDelayed(testEnd, TEST_MS)
         AppLog.add("Bildschirmschoner: Wetter testen ${testCond ?: "aus"}")
+        act?.let { updatePageFx(it) }
         if (root == null) return
         forceNew = true
         showPhoto()
@@ -1191,38 +1287,8 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
 
     private fun testPhaseNow(): String? = testPhase?.takeIf { System.currentTimeMillis() < testPhaseUntil }
 
-    /** gewähltes Foto je Platz (now/day) und Suchbegriff: bleibt, bis sich das Wetter ändert */
+    /** gewähltes Foto je Platz und Suchbegriff: bleibt, bis sich das Wetter ändert */
     private val wxChosen = HashMap<String, Pair<String, String>>()
-    private var forecast: Pair<Long, List<JSONObject>>? = null
-
-    /** Tagesvorhersage (weather.get_forecasts, daily), 30 min zwischengespeichert. */
-    private fun daily(a: MainActivity, id: String, cb: (List<JSONObject>) -> Unit) {
-        forecast?.let { if (System.currentTimeMillis() - it.first < 30 * 60_000L) { cb(it.second); return } }
-        val c = a.client ?: run { cb(emptyList()); return }
-        val req = JSONObject().put("type", "call_service").put("domain", "weather").put("service", "get_forecasts")
-            .put("service_data", JSONObject().put("type", "daily")).put("target", JSONObject().put("entity_id", id)).put("return_response", true)
-        if (c.request(req) { ok, msg ->
-                val arr = if (ok) msg.optJSONObject("result")?.optJSONObject("response")?.optJSONObject(id)?.optJSONArray("forecast") else null
-                val list = (0 until (arr?.length() ?: 0)).mapNotNull { arr!!.optJSONObject(it) }
-                if (!ok) AppLog.add("Wettervorhersage: ${msg.optJSONObject("error")?.optString("message")}")
-                handler.post { if (list.isNotEmpty()) forecast = System.currentTimeMillis() to list; cb(list) }
-            } < 0) cb(emptyList())
-    }
-
-    /** Vorhersage für heute bzw. ab 18 Uhr für morgen: (Zustand, „Heute“/„Morgen“). */
-    private fun dayTarget(list: List<JSONObject>): Pair<String?, String> {
-        val cal = java.util.Calendar.getInstance()
-        val evening = cal.get(java.util.Calendar.HOUR_OF_DAY) >= 18
-        if (evening) cal.add(java.util.Calendar.DAY_OF_MONTH, 1)
-        val want = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(cal.time)
-        val hit = list.firstOrNull { f ->
-            HaTime.parse(f.optString("datetime"))?.atZone(java.time.ZoneId.systemDefault())?.toLocalDate()?.toString() == want
-                || f.optString("datetime").startsWith(want)
-        } ?: list.getOrNull(if (evening) 1 else 0)
-        val label = I18n.s(if (evening) R.string.txt_tomorrow else R.string.txt_today_2)
-        return hit?.optString("condition")?.ifEmpty { null } to label
-    }
-
     private fun condName(c: String?) = if (c == null) "" else if (I18n.de) Ha.COND[c] ?: c else c
 
     /** Bilder eines Medienordners (eine Unterordner-Ebene). */
@@ -1379,6 +1445,59 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
         }
         // ab 2.54b5 (HP-115): voriges Bild per Geste
         pinUrl?.let { u -> pinUrl = null; forceNew = false; load(u); return }
+        // ab 3.4.6 (HP-153): Ambient – Video-Loops und/oder Standbilder; beim Wechsel liegt das letzte Videobild als
+        // Standbild darunter, so blendet auch Video → Video oder Video → Foto weich über
+        fun videoOff() {
+            val v = video ?: return
+            if (v.alpha <= 0f) { v.stop(); return }
+            v.snapshot()?.let { b -> photo?.apply { animate().cancel(); setImageBitmap(b); alpha = 1f; scaleX = 1f; scaleY = 1f; translationX = 0f; translationY = 0f } }
+            kenBurns?.cancel(); kenBurns = null
+            v.animate().cancel(); v.alpha = 0f; v.stop()
+        }
+        fun playVideo(url: String) {
+            val v = video ?: return load(url)
+            if (url == shownUrl && v.alpha > 0f) { if (mode != "off") handler.postDelayed(nextPhoto, interval); return }
+            videoOff()
+            fx?.photo = null  // keine Lichtbrechung über Videos (bräuchte ein Standbild)
+            v.onReady = {
+                handler.post {
+                    if (video !== v) return@post
+                    photoFails = 0
+                    shownUrl = url
+                    if (history.lastOrNull() != url) { history.add(url); if (history.size > 20) history.removeAt(0) }
+                    v.animate().alpha(1f).setDuration(if (transition() == "cut") 0L else transitionMs().coerceAtLeast(600L)).start()
+                }
+            }
+            v.onError = {
+                handler.post {
+                    if (video !== v) return@post
+                    photoFails++
+                    photoRetry = true
+                    handler.removeCallbacks(nextPhoto)
+                    handler.postDelayed(nextPhoto, if (photoFails <= PHOTO_RETRIES) 5_000L else 30_000L)
+                }
+            }
+            v.play(url)
+            if (mode != "off") handler.postDelayed(nextPhoto, interval)
+        }
+        if (item == "am:") {
+            caption?.visibility = View.GONE
+            val cond = if (ambientWeather()) testNow() ?: condNow(a) else null
+            fx?.let { f ->
+                val coarse = PhotoPhase.coarse(phaseNow(a, cond))
+                val night = coarse == "night" || cond == "clear-night"
+                f.night = night; f.phase = if (night) "night" else coarse; f.cond = cond
+            }
+            ambientMedia(a, cond) { list ->
+                if (photo !== iv && photoNext !== iv) return@ambientMedia
+                if (list.isEmpty()) { handler.postDelayed(nextPhoto, 60_000L); return@ambientMedia }
+                forceNew = false
+                val o = list.filter { it.optString("url") != shownUrl }.randomOrNull() ?: list.first()
+                val url = o.optString("url")
+                if (o.optString("type") == "video") playVideo(url) else { videoOff(); load(url) }
+            }
+            return
+        }
         if (item == "mo:") {
             caption?.visibility = View.GONE
             motifPhotos(a) { list ->
@@ -1390,14 +1509,12 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
             return
         }
         if (item.startsWith("wx:")) {
-            val wid = cfg.optString("weather").ifEmpty { null }
             fun pick(slot: String, real: String?, label: String) {
                 val cond = testNow() ?: real
                 val query = cond ?: "any"
-                // Vorhersage-Tage immer Tag
-                val fine = if (slot != "now") "day" else phaseNow(a, cond)
+                val fine = phaseNow(a, cond)
                 val phase = PhotoPhase.coarse(fine)
-                val night = phase == "night" || (slot == "now" && cond == "clear-night")
+                val night = phase == "night" || cond == "clear-night"
                 // ab 2.32b4: Pixabay und Bildwahl nach feiner Stufe, HA-Panel-Fotos und Animation grob
                 val fp = if (night) "night" else fine
                 caption?.text = listOf(label, condName(cond)).filter { it.isNotEmpty() }.joinToString(" · ")
@@ -1434,10 +1551,7 @@ open class SaverCore internal constructor(private val isPreview: Boolean) {
                     load(url)
                 }
             }
-            if (item == "wx:now") {
-                pick("now", condNow(a), I18n.s(R.string.txt_now))
-            } else if (wid != null) daily(a, wid) { list -> val (cond, label) = dayTarget(list); pick("day", cond, label) }
-            else handler.postDelayed(nextPhoto, 1000)
+            pick("now", condNow(a), I18n.s(R.string.txt_now))
             return
         }
         caption?.visibility = View.GONE

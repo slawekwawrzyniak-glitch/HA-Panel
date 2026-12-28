@@ -1,49 +1,64 @@
 package io.github.chochb.hapanel
 
 import android.app.Activity
-import android.graphics.Color
-import android.graphics.Rect
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
 import org.json.JSONObject
 
 // ab 3.4b1: voice timers on the display ("set a timer for 10 minutes"). The integration (3.2.0b1+) registers the
 // display as a timer device in HA and forwards every change as "voice_timer" {event: started|updated|cancelled|finished,
-// timer: {id, name, total, left, active}}. Shown as pills top right below the header, over everything (also a screen saver that starts later, there in a free spot);
-// at the end the screen wakes, a chime plays three times and a caption stays until tapped (or 60 s).
+// timer: {id, name, total, left, active}}. ab 3.4.6rc2 a running timer is a local live activity (Notifications.putLocal):
+// it follows the display's live settings (bar under the header or live badge, screensaver, swipe = collapse) instead of
+// its own pill top right that covered the dashboard. The end comes from the integration (3.2.6b9+) as a normal
+// notification with timer buttons (+5 min, choose duration, done), the same buttons any automation can send.
+// ab 3.4.6rc3 the running timer carries buttons too (+5 min, set remaining time, stop); tapping it shows them.
+// ab 3.4.6rc4 local timers (id "local-…"): started by gesture, key or the settings page, run entirely in the app without
+// HA (buttons act locally, survive an app restart). At the end the app shows the end notification itself with the
+// display's timer settings (notification, sound, ringing, glowing edge) and reports it to the integration if reachable
+// (event hapanel_timer_finished).
 object VoiceTimers {
-    private class T(val id: String, var name: String, var total: Int, var left: Int, var active: Boolean, var at: Long)
+    private class T(val id: String, var name: String, var total: Int, var left: Int, var active: Boolean, var at: Long,
+                    val local: Boolean = false, var origin: String = "")
 
     private val timers = LinkedHashMap<String, T>()
-    private var root: FrameLayout? = null
-    private var list: LinearLayout? = null
-    private var done: TextView? = null
-    private var ticking = false
-    private var doneHide: Runnable? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private const val TAG = "voice_timer:"
+    const val ACT_ADD = "HAPANEL_TIMER_ADD"
+    const val ACT_SET = "HAPANEL_TIMER_SET"
+    const val ACT_CANCEL = "HAPANEL_TIMER_CANCEL"
+    const val LOCAL = "local-"
+    private const val END_TAG = "timer_"
+    private const val ALERT = "#ff9f1a"
+    private val RING = mapOf("short" to 3, "until_confirmed" to 200)
+    private var ctx: Context? = null
+    /** Stand eines lokalen Timers an die Integration melden (op started|updated|cancelled|finished, id, name, total, left);
+     *  sie gibt ihn an Displays mit „Timer anderer Displays zeigen“ weiter und löst beim Ablauf hapanel_timer_finished aus. */
+    var onReport: ((String, String, String, Int, Int) -> Unit)? = null
+    private fun report(op: String, t: T) { runCatching { onReport?.invoke(op, t.id, t.name, t.total, (leftMs(t) / 1000).toInt().coerceAtLeast(0)) } }
+    /** Zuletzt gewählte Dauer (s) für „Timer starten“. */
+    private var lastDuration = 300
 
     fun onEvent(a: Activity, ev: JSONObject) {
         val t = ev.optJSONObject("timer") ?: return
         val id = t.optString("id").ifEmpty { return }
         val name = t.optString("name")
+        // ab 3.4.6rc4: Timer eines anderen Displays (Integration spiegelt ihn, origin = dessen Name)
+        val origin = ev.optString("origin")
+        if (timers[id]?.local == true) return  // eigener lokaler Timer kommt nie gespiegelt zurück
         when (ev.optString("event")) {
-            "cancelled" -> timers.remove(id)
-            "finished" -> { timers.remove(id); finished(a, name) }
+            "cancelled" -> { timers.remove(id); Notifications.clear(TAG + id) }
+            "finished" -> { timers.remove(id); Notifications.clear(TAG + id) }
             else -> {
                 val x = timers.getOrPut(id) { T(id, name, 0, 0, true, 0) }
                 x.name = name; x.total = t.optInt("total"); x.left = t.optInt("left"); x.active = t.optBoolean("active", true)
-                x.at = SystemClock.elapsedRealtime()
+                x.at = SystemClock.elapsedRealtime(); x.origin = origin
+                publish(x)
             }
         }
         AppLog.add("Timer ${ev.optString("event")}: ${name.ifEmpty { id.take(6) }} (${t.optInt("left")} s)")
-        render(a)
+        schedule()
     }
 
     private fun left(t: T): Int =
@@ -56,148 +71,147 @@ object VoiceTimers {
 
     private fun label(name: String) = name.ifEmpty { I18n.s(R.string.timer_default) }
 
-    private fun ensure(a: Activity): FrameLayout {
-        root?.let { if (it.context === a) return it }
-        root?.let { (it.parent as? ViewGroup)?.removeView(it) }
-        val d = a.resources.displayMetrics.density
-        val r = FrameLayout(a).apply { isClickable = false; isFocusable = false; translationZ = 64 * d }
-        val l = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
-        r.addView(l, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = (68 * d).toInt(); rightMargin = (16 * d).toInt() })
-        val t = TextView(a).apply {
-            setTextColor(Color.WHITE); textSize = 30f; gravity = Gravity.CENTER; visibility = View.GONE
-            setPadding((44 * d).toInt(), (32 * d).toInt(), (44 * d).toInt(), (32 * d).toInt())
-            background = GradientDrawable().apply { cornerRadius = 28 * d; setColor(0xFA141416.toInt()); setStroke((3 * d).toInt(), 0xFFFF9F1A.toInt()) }
-            setOnClickListener { dismissDone() }
+    /** Timer as live activity in the format of the notify service (live_update, chronometer + when_ms, progress). */
+    internal fun liveItem(id: String, name: String, total: Int, left: Int, active: Boolean, now: Long = System.currentTimeMillis(),
+                          local: Boolean = id.startsWith(LOCAL), origin: String = ""): JSONObject {
+        val d = JSONObject().put("live_update", true).put("importance", "low")
+            .put("notification_icon", if (active) "mdi:timer-outline" else "mdi:timer-pause-outline")
+        if (total > 0) d.put("progress", (left.coerceIn(0, total) * 100L / total).toInt()).put("progress_max", 100)
+        // ab 3.4.6rc3: Tasten auch im laufenden Timer (Tippen auf die Aktivität blendet sie ein); die Integration
+        // (ab 3.2.7b1) erkennt die Kennung voice_timer:<id> und ändert den laufenden HA-Timer
+        d.put("voice_timer_id", id).put("actions", org.json.JSONArray()
+            .put(JSONObject().put("action", ACT_ADD).put("title", I18n.s(R.string.timer_plus5)).put("duration", 300))
+            .put(JSONObject().put("action", ACT_SET).put("title", I18n.s(R.string.timer_remaining) + " …").put("behavior", "duration").put("duration", left.coerceAtLeast(60)))
+            .put(JSONObject().put("action", ACT_CANCEL).put("title", I18n.s(R.string.timer_stop))))
+        val n = JSONObject().put("tag", TAG + id).put("title", label(name)).put("data", d)
+        if (active) { d.put("chronometer", true).put("badge_text", "auto"); n.put("when_ms", now + left * 1000L) }
+        else d.put("badge_text", fmt(left))
+        val running = if (origin.isNotEmpty()) origin else if (local) Notifications.durationLabel(total) else I18n.s(R.string.timer_voice)
+        return n.put("message", if (active) running else I18n.s(R.string.timer_paused) + " · " + fmt(left))
+    }
+
+    private fun publish(t: T) = Notifications.putLocal(liveItem(t.id, t.name, t.total, left(t), t.active, origin = t.origin))
+
+    private fun leftMs(t: T): Long = t.left * 1000L - (SystemClock.elapsedRealtime() - t.at)
+
+    // the bar under the header ticks by itself (chronometer); the progress and the minutes of a badge follow every 10 s;
+    // a local timer ends here (exactly on time: the next step waits at most until its end)
+    private val step = Runnable {
+        timers.values.filter { it.local && it.active && leftMs(it) <= 0 }.toList().forEach { finishLocal(it) }
+        timers.values.filter { it.active }.forEach { publish(it) }
+        schedule()
+    }
+    private fun schedule() {
+        handler.removeCallbacks(step)
+        if (timers.values.none { it.active }) return
+        val end = timers.values.filter { it.local && it.active }.minOfOrNull { leftMs(it) } ?: Long.MAX_VALUE
+        handler.postDelayed(step, end.coerceIn(50, 10_000))
+    }
+
+    // --- lokale Timer (ab 3.4.6rc4) -----------------------------------------------------------------------------
+
+    /** Nach dem Start der App: Einstellungen und laufende lokale Timer laden (abgelaufene enden sofort). */
+    fun restore(c: Context) {
+        ctx = c.applicationContext
+        val p = prefs() ?: return
+        lastDuration = p.getInt("last", 300)
+        val arr = runCatching { org.json.JSONArray(p.getString("local", "[]")) }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").takeIf { it.startsWith(LOCAL) } ?: continue
+            if (timers.containsKey(id)) continue
+            val left = ((o.optLong("end") - now) / 1000).toInt()
+            val t = T(id, o.optString("name"), o.optInt("total"), left.coerceAtLeast(0), true, SystemClock.elapsedRealtime(), local = true)
+            timers[id] = t
+            if (left > 0) { publish(t); report("updated", t) }
         }
-        r.addView(t, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        (a.window.decorView as ViewGroup).addView(r, FrameLayout.LayoutParams(-1, -1))
-        root = r; list = l; done = t
-        Probe.mark(l, "timer.list"); Probe.mark(t, "timer.done")
-        return r
+        schedule()
     }
 
-    private fun render(a: Activity) {
-        val r = ensure(a)
-        (r.parent as? ViewGroup)?.let { p -> if (p.indexOfChild(r) != p.childCount - 1) r.bringToFront() }
-        val l = list ?: return
-        val d = a.resources.displayMetrics.density
-        l.removeAllViews()
-        // up to 3 pills, soonest first
-        timers.values.sortedBy { left(it) }.take(3).forEach { t ->
-            val pill = LinearLayout(a).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding((20 * d).toInt(), (12 * d).toInt(), (20 * d).toInt(), (12 * d).toInt())
-                background = GradientDrawable().apply { cornerRadius = 22 * d; setColor(0xFA141416.toInt()) }
-                tag = t.id
-            }
-            val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            row.addView(TextView(a).apply { text = label(t.name); setTextColor(0xCCFFFFFF.toInt()); textSize = 20f; maxLines = 1; maxWidth = (240 * d).toInt(); ellipsize = android.text.TextUtils.TruncateAt.END },
-                LinearLayout.LayoutParams(-2, -2).apply { rightMargin = (12 * d).toInt() })
-            row.addView(TextView(a).apply {
-                setTextColor(if (t.active) Color.WHITE else 0x99FFFFFF.toInt()); textSize = 30f; typeface = Typeface.DEFAULT_BOLD; fontFeatureSettings = "tnum"
-            })
-            pill.addView(row)
-            pill.addView(ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply {
-                max = 1000; alpha = if (t.active) 1f else 0.5f
-            }, LinearLayout.LayoutParams(-1, (5 * d).toInt()).apply { topMargin = (6 * d).toInt() })
-            l.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = (6 * d).toInt() })
+    private fun prefs() = ctx?.getSharedPreferences("timers", Context.MODE_PRIVATE)
+
+    /** Nach dem (Neu-)Verbinden: laufende lokale Timer erneut melden (Spiegel-Displays holen sie nach). */
+    fun resend() { timers.values.filter { it.local && it.active }.forEach { report("updated", it) } }
+
+    private fun save() {
+        val now = System.currentTimeMillis()
+        val arr = org.json.JSONArray()
+        for (t in timers.values.filter { it.local })
+            arr.put(JSONObject().put("id", t.id).put("name", t.name).put("total", t.total).put("end", now + leftMs(t)))
+        prefs()?.edit()?.putString("local", arr.toString())?.putInt("last", lastDuration)?.apply()
+    }
+
+    /** Lokalen Timer starten (Geste, Taste, Einstellungsseite, Test). */
+    fun startLocal(seconds: Int, name: String = ""): String {
+        val s = seconds.coerceIn(1, 24 * 3600)
+        val id = LOCAL + java.lang.Long.toString(System.currentTimeMillis(), 36)
+        val t = T(id, name, s, s, true, SystemClock.elapsedRealtime(), local = true)
+        timers[id] = t
+        lastDuration = s
+        publish(t)
+        save()
+        schedule()
+        report("started", t)
+        AppLog.add("Timer lokal gestartet: ${label(name)} (${Notifications.durationLabel(s)})")
+        return id
+    }
+
+    /** „Timer starten“: Dauer per Schieberegler wählen (wie die Timer-Tasten), dann lokal starten. */
+    fun pickLocal() {
+        Notifications.durationDialog(I18n.s(R.string.timer_start_title), "", lastDuration, R.string.timer_start) { s -> startLocal(s) }
+    }
+
+    /** Taste an der Live-Aktivität eines lokalen Timers (true = erledigt, nichts an HA). */
+    fun localAction(id: String, key: String, duration: Int?): Boolean {
+        val t = timers[id]?.takeIf { it.local } ?: return false  // gespiegelter Timer → Integration → Ursprungs-App
+        val left = (leftMs(t) / 1000).toInt().coerceAtLeast(0)
+        when (key) {
+            ACT_ADD -> { val add = (duration ?: 300).coerceIn(1, 4 * 3600); t.left = left + add; t.total += add }
+            ACT_SET -> { val d = (duration ?: left).coerceIn(1, 24 * 3600); t.left = d; t.total = maxOf(t.total, d) }
+            ACT_CANCEL -> { report("cancelled", t); timers.remove(id); Notifications.clear(TAG + id); save(); schedule(); AppLog.add("Timer lokal gestoppt: ${label(t.name)}"); return true }
+            else -> return false
         }
-        if (timers.size > 3) l.addView(TextView(a).apply { text = "+${timers.size - 3}"; setTextColor(0xCCFFFFFF.toInt()); textSize = 13f })
-        update(); place()
-        if (timers.isNotEmpty() && !ticking) { ticking = true; r.postDelayed(::tick, 1000) }
+        t.at = SystemClock.elapsedRealtime()
+        publish(t); save(); schedule(); report("updated", t)
+        AppLog.add("Timer lokal geändert: ${label(t.name)} (${fmt(t.left)})")
+        return true
     }
 
-    private fun update() {
-        val l = list ?: return
-        for (i in 0 until l.childCount) {
-            val pill = l.getChildAt(i) as? LinearLayout ?: continue
-            val t = timers[pill.tag as? String ?: continue] ?: continue
-            val s = left(t)
-            ((pill.getChildAt(0) as? LinearLayout)?.getChildAt(1) as? TextView)?.text = fmt(s)
-            (pill.getChildAt(1) as? ProgressBar)?.progress = if (t.total > 0) (s * 1000 / t.total) else 0
+    /** Ablaufmeldung eines lokalen Timers im Format der Integration (voice_timer_end.end_data). */
+    internal fun endItem(id: String, name: String, total: Int, end: Boolean = Voice.timerEnd, sound: String = Voice.timerSound,
+                         ring: String = Voice.timerRing, edge: Boolean = Voice.timerEdge): JSONObject? {
+        if (!end) return null
+        val d = JSONObject().put("live_update", true).put("importance", "high")
+            .put("notification_icon", "mdi:timer-alert-outline").put("color", ALERT).put("badge_text", "0:00")
+            .put("sound", when (sound) { "off" -> false; "default", "" -> true; else -> sound }).put("sound_repeat", RING[ring] ?: 3)
+            .put("timer_name", name).put("voice_timer", true)
+        if (edge) d.put("edge_glow", ALERT)
+        return JSONObject().put("tag", END_TAG + id.takeLast(8).lowercase()).put("title", I18n.s(R.string.timer_finished_name, label(name)))
+            .put("message", if (total > 0) Notifications.durationLabel(total) else "").put("created", System.currentTimeMillis()).put("data", d)
+    }
+
+    private fun finishLocal(t: T) {
+        timers.remove(t.id)
+        Notifications.clear(TAG + t.id)
+        save()
+        AppLog.add("Timer lokal abgelaufen: ${label(t.name)}")
+        endItem(t.id, t.name, t.total)?.let { n ->
+            Notifications.addLocalAlert(n)
+            val tag = n.optString("tag")
+            handler.postDelayed({ Notifications.clear(tag) }, 600_000)  // wie die Integration: nach 10 min weg
         }
+        report("finished", t)
     }
 
-    /** ab 3.4b3: on the dashboard top right below the header; on a screen saver the first free spot (right edge from the top
-     *  down, then left, then centre) so clock, weather and badges stay readable. A spot is kept while it stays free. */
-    fun place() {
-        val r = root ?: return
-        val l = list ?: return
-        if (l.childCount == 0) { spot = null; return }
-        val d = r.resources.displayMetrics.density
-        val side = (16 * d).toInt(); val top = (68 * d).toInt(); val home = (Gravity.TOP or Gravity.END) to top
-        val busy = Saver.occupied()
-        if (busy == null || r.width == 0) { spot = null; move(l, home, side); return }
-        val all = done?.takeIf { it.visibility == View.VISIBLE && it.width > 0 }?.let { t -> busy + Rect(t.left, t.top, t.right, t.bottom) } ?: busy
-        l.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        val w = l.measuredWidth; val h = l.measuredHeight
-        fun overlap(s: Pair<Int, Int>): Long {
-            val x = when (s.first) { RIGHT -> r.width - side - w; LEFT -> side; else -> (r.width - w) / 2 }
-            val me = Rect(x, s.second, x + w, s.second + h)
-            return all.sumOf { q -> Rect(me).let { if (it.intersect(q)) it.width().toLong() * it.height() else 0L } }
-        }
-        spot?.let { if (it.second + h <= r.height && overlap(it) == 0L) { move(l, it, side); return } }
-        var best = home; var least = Long.MAX_VALUE
-        search@ for (g in listOf(RIGHT, LEFT, CENTER)) {
-            var y = side
-            while (y + h <= r.height - side) {
-                val o = overlap(g to y)
-                if (o < least) { least = o; best = g to y }
-                if (o == 0L) break@search
-                y += (8 * d).toInt().coerceAtLeast(1)
-            }
-        }
-        spot = best
-        move(l, best, side)
-    }
-
-    private const val RIGHT = Gravity.TOP or Gravity.END
-    private const val LEFT = Gravity.TOP or Gravity.START
-    private const val CENTER = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-    private var spot: Pair<Int, Int>? = null
-
-    private fun move(l: LinearLayout, s: Pair<Int, Int>, side: Int) {
-        val p = l.layoutParams as FrameLayout.LayoutParams
-        if (p.gravity == s.first && p.topMargin == s.second) return
-        p.gravity = s.first; p.topMargin = s.second; p.leftMargin = side; p.rightMargin = side
-        if (s.first == CENTER) { p.leftMargin = 0; p.rightMargin = 0 }
-        l.gravity = s.first and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK
-        l.layoutParams = p
-    }
-
-    private fun tick() {
-        val r = root ?: run { ticking = false; return }
-        if (timers.isEmpty()) { ticking = false; return }
-        update(); place()
-        r.postDelayed(::tick, 1000)
-    }
-
-    private fun finished(a: Activity, name: String) {
-        ensure(a)
-        Screen.setOn(true, "timer")
-        val t = done ?: return
-        t.text = I18n.s(R.string.timer_done, label(name)) + "\n" + I18n.s(R.string.timer_tap_close)
-        t.visibility = View.VISIBLE
-        t.isClickable = true
-        root?.isClickable = false
-        // chime three times, about 3 s apart; tapping stops the rest
-        repeat(3) { i -> t.postDelayed({ if (t.visibility == View.VISIBLE) Tones.play("chime", 100) }, i * 3000L) }
-        doneHide?.let { t.removeCallbacks(it) }
-        doneHide = Runnable { dismissDone() }.also { t.postDelayed(it, 60_000) }
-    }
-
-    private fun dismissDone() {
-        val t = done ?: return
-        doneHide?.let { t.removeCallbacks(it) }; doneHide = null
-        t.visibility = View.GONE
-    }
-
-    /** Test without HA (adb --es voice_timer "90:Nudeln" starts, "done:Nudeln" finishes, "clear" removes all). */
+    /** Test without HA (adb --es voice_timer "90:Nudeln" starts, "done:Nudeln" finishes, "clear" removes all,
+     *  ab 3.4.6rc4 "local:90:Nudeln" starts a local timer). */
     fun test(a: Activity, arg: String) {
         val p = arg.split(":", limit = 2)
         val name = p.getOrNull(1).orEmpty()
         when {
-            p[0] == "clear" -> { timers.clear(); dismissDone(); render(a) }
+            p[0] == "clear" -> { timers.keys.forEach { Notifications.clear(TAG + it) }; timers.clear(); save(); schedule() }
+            p[0] == "local" -> startLocal(name.substringBefore(":").toIntOrNull() ?: 60, name.substringAfter(":", ""))
             p[0] == "done" -> onEvent(a, JSONObject().put("event", "finished").put("timer", JSONObject().put("id", "test-$name").put("name", name)))
             else -> p[0].toIntOrNull()?.let { s ->
                 onEvent(a, JSONObject().put("event", "started").put("timer",

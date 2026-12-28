@@ -210,4 +210,19 @@ class HomeiiFlowTest {
         assertFalse(HomeiiFlow.hasCapability(JSONObject("""{"capabilities": {"media_shortcuts": false}}"""), "media_shortcuts"))
         assertFalse(HomeiiFlow.hasCapability(null, "media_shortcuts"))
     }
+    /** ab 3.4.6b5: active_player_helper_follow (homeii-music-flow 6.5.2). */
+    @Test fun followsActivePlayerHelper() {
+        val card = JSONObject("""{"active_player_helper_entity": "input_text.flow_player", "active_player_helper_follow": true,
+            "excluded_player_entities": ["media_player.hp"]}""")
+        val p = HomeiiFlow.ordered(HomeiiFlow.parsePlayers(playersJson), card)
+        assertEquals("media_player.a", HomeiiFlow.followTarget(card, "media_player.a", p, "media_player.tv"))
+        assertEquals("media_player.a", HomeiiFlow.followTarget(card, " media_player.a ", p, null))
+        assertEquals(null, HomeiiFlow.followTarget(card, "media_player.tv", p, "media_player.tv"))   // schon gewählt
+        assertEquals(null, HomeiiFlow.followTarget(card, "media_player.hp", p, "media_player.tv"))   // ausgeschlossen
+        assertEquals(null, HomeiiFlow.followTarget(card, "media_player.unbekannt", p, null))
+        for (v in listOf("", "unknown", "unavailable", null)) assertEquals(null, HomeiiFlow.followTarget(card, v, p, null))
+        // Vorgabe: nur schreiben (follow aus) bzw. kein input_text-Helfer
+        assertEquals(null, HomeiiFlow.followTarget(JSONObject("""{"active_player_helper_entity": "input_text.flow_player"}"""), "media_player.a", p, null))
+        assertEquals(null, HomeiiFlow.followTarget(JSONObject("""{"active_player_helper_entity": "sensor.x", "active_player_helper_follow": true}"""), "media_player.a", p, null))
+    }
 }

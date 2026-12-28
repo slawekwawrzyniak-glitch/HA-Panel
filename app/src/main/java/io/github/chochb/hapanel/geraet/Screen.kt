@@ -97,6 +97,8 @@ object Screen : SensorEventListener {
     var homeOnWake = false; private set
     /** ab 2.54b10: Tippton (kurzer Klick bei Tippen auf Bedienelemente; Displays haben keinen Vibrationsmotor). */
     var touchSound = false; private set
+    /** ab 3.4.6b3 (HP-157): größere Tippfläche um kleine Elemente – "off" | "normal" | "large" (Integration: `tap_assist`). Siehe [TapAssist]. */
+    var tapAssist = "normal"; private set
     /** ab 3.2b6 (Int#40): card_mod-Animationen und animierte Bilder (an; Integration: „animations“). Siehe [CardAnims]. */
     var animations = true; private set
     // ab 3.3.6b6 (HP-150): runder Zurück-Knopf auf Unterseiten ohne Kopfzeile (Integration: `sub_back`)
@@ -136,6 +138,10 @@ object Screen : SensorEventListener {
     // Inhalt „Dashboard-Seite“: die Seite zeigt der Schoner selbst; Startseite erst beim Beenden (Saver.hide)
     private val homeBehindSaver = Runnable { if (saverShown && homeOnWake) { homedBehindSaver = true; if (!saverIsPage) onWake?.invoke() } }
     private var saverIsPage = false
+    /** ab 3.4.6b6 (#90): Dashboard-Schoner mit „Erstes Tippen schaltet“ – die Berührung geht an die (nur gedimmte) Seite. */
+    private var saverTapThrough = false
+    /** Schoner endet durch ein durchgereichtes Tippen: Seite nicht wechseln (das Tippen gilt der gezeigten Seite). */
+    var saverKeepPage = false
     /** Startseite wurde hinter dem Schoner gesetzt: beim Beenden nicht zur vorigen Seite zurück */
     var homedBehindSaver = false; private set
     /** Helligkeit für „an“ (0–255), beim ersten Start aus der Datei übernommen. */
@@ -219,6 +225,7 @@ object Screen : SensorEventListener {
         saverAfter = c.optInt("after", 60).coerceIn(5, 3600)
         saverDim = c.optInt("dim", 0).coerceIn(0, 100)
         saverIsPage = c.optString("content") == "dashboard"
+        saverTapThrough = saverIsPage && c.optBoolean("tap_through")
         if (!saverEnabled) saverHold = false
         if (!saverEnabled && saverShown) hideSaver("ausgeschaltet") else rearm()
         sensors(proximityTarget != "none", autoBrightness)
@@ -269,6 +276,7 @@ object Screen : SensorEventListener {
         proximityTarget = p.getString("prox_target", null)?.takeIf { it in TARGETS } ?: oldToTarget(proximityAction)
         notifTarget = p.getString("notif_target", null)?.takeIf { it in TARGETS } ?: "on"
         keepAwake = p.getInt("keep_awake", 10); homeOnWake = p.getBoolean("home_on_wake", false); touchSound = p.getBoolean("touch_sound", false); animations = p.getBoolean("animations", true); subBack = p.getBoolean("sub_back", true); subBackViews = runCatching { JSONObject(p.getString("sub_back_views", null) ?: "{}") }.getOrDefault(JSONObject()); touchVolume = p.getInt("touch_volume", 80); homeView = p.getString("home_view", "") ?: ""; popup = runCatching { JSONObject(p.getString("popup", null) ?: "{}") }.getOrDefault(JSONObject()); prebuildPages = p.getInt("prebuild_pages", -1); webIframe = p.getString("web_iframe", "local") ?: "local"; webCards = p.getBoolean("web_cards", false)
+        tapAssist = p.getString("tap_assist", "normal")?.takeIf { it in TapAssist.LEVELS } ?: "normal"
         autoBrightness = p.getBoolean("auto_brightness", false); minBrightness = p.getInt("min_brightness", 48)
         luxDark = p.getFloat("lux_dark", 1f); luxBright = p.getFloat("lux_bright", 15f)
         density = p.getInt("density", 0)
@@ -450,7 +458,7 @@ object Screen : SensorEventListener {
     private fun save() {
         act?.getSharedPreferences("screen", Context.MODE_PRIVATE)?.edit()
             ?.putBoolean("enabled", enabled)?.putInt("delay", delay)?.putBoolean("wake_proximity", wakeProximity)
-            ?.putString("prox_action", proximityAction)?.putString("prox_target", proximityTarget)?.putString("notif_target", notifTarget)?.putBoolean("wake_touch", wakeTouch)?.putInt("keep_awake", keepAwake)?.putBoolean("home_on_wake", homeOnWake)?.putBoolean("touch_sound", touchSound)?.putBoolean("animations", animations)?.putBoolean("sub_back", subBack)?.putString("sub_back_views", subBackViews.toString())?.putInt("touch_volume", touchVolume)?.putString("home_view", homeView)?.putString("popup", popup.toString())?.putInt("prebuild_pages", prebuildPages)?.putString("web_iframe", webIframe)?.putBoolean("web_cards", webCards)?.putInt("brightness", brightness)
+            ?.putString("prox_action", proximityAction)?.putString("prox_target", proximityTarget)?.putString("notif_target", notifTarget)?.putBoolean("wake_touch", wakeTouch)?.putInt("keep_awake", keepAwake)?.putBoolean("home_on_wake", homeOnWake)?.putBoolean("touch_sound", touchSound)?.putBoolean("animations", animations)?.putBoolean("sub_back", subBack)?.putString("sub_back_views", subBackViews.toString())?.putInt("touch_volume", touchVolume)?.putString("home_view", homeView)?.putString("popup", popup.toString())?.putInt("prebuild_pages", prebuildPages)?.putString("web_iframe", webIframe)?.putBoolean("web_cards", webCards)?.putString("tap_assist", tapAssist)?.putInt("brightness", brightness)
             ?.putBoolean("auto_brightness", autoBrightness)?.putInt("min_brightness", minBrightness)
             ?.putFloat("lux_dark", luxDark)?.putFloat("lux_bright", luxBright)?.putInt("density", density)?.apply()
     }
@@ -473,6 +481,7 @@ object Screen : SensorEventListener {
         if (c.has("keep_awake")) keepAwake = c.optInt("keep_awake").coerceIn(0, 600)
         if (c.has("home_on_wake")) homeOnWake = c.optBoolean("home_on_wake")
         if (c.has("touch_sound")) touchSound = c.optBoolean("touch_sound")
+        c.optString("tap_assist", "").takeIf { it in TapAssist.LEVELS }?.let { tapAssist = it }
         if (c.has("animations")) animations = c.optBoolean("animations", true)
         if (c.has("sub_back")) c.optBoolean("sub_back", true).let { if (it != subBack) { subBack = it; onSubBack?.invoke() } }
         c.optJSONObject("sub_back_views")?.let { if (it.toString() != subBackViews.toString()) { subBackViews = it; onSubBack?.invoke() } }
@@ -591,6 +600,13 @@ object Screen : SensorEventListener {
             if (saverPassThrough?.invoke(saverTapId) == true) {
                 saverPass = true; saverSwallow = false; saverGest = false; saverTapId = null; saverDownId = null
                 handler.removeCallbacks(sleepLater); handler.removeCallbacks(saverLater)
+                return TOUCH_PASS
+            }
+            // ab 3.4.6b6 (#90): Dashboard-Schoner mit „Erstes Tippen schaltet“ – Schoner endet, die Berührung wirkt auf der Seite
+            // (nicht auf Live-Badges/-Aktivitäten im Schoner: die behalten ihr eigenes Tippen)
+            if (saverTapThrough && saverTapId == null) {
+                saverTapId = null; saverDownId = null; swallow = false; wakeMoved = false; saverKeepPage = true
+                hideSaver("Berührung")
                 return TOUCH_PASS
             }
             saverSwallow = true
@@ -802,7 +818,7 @@ object Screen : SensorEventListener {
         .put("lux", if (lux >= 0) Math.round(lux * 10) / 10.0 else JSONObject.NULL)
         .put("delay", delay).put("wake_proximity", wakeProximity).put("proximity_action", proximityAction).put("wake_touch", wakeTouch).put("keep_awake", keepAwake)
         .put("home_on_wake", homeOnWake).put("touch_sound", touchSound).put("animations", animations).put("sub_back", subBack).put("sub_back_views", subBackViews).put("touch_volume", touchVolume).put("home_view", homeView).put("popup", popup).put("prebuild_pages", prebuildPages)
-        .put("web_iframe", webIframe).put("web_cards", webCards)
+        .put("web_iframe", webIframe).put("web_cards", webCards).put("tap_assist", tapAssist)
         .put("saver", saverShown).put("saver_enabled", saverEnabled).put("saver_after", saverAfter)
         .put("proximity_target", proximityTarget).put("notif_target", notifTarget).put("saver_hold", saverHold).put("cause", cause)
 }

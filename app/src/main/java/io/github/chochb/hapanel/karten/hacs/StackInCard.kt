@@ -23,7 +23,7 @@ object StackInCard : CardType {
         "custom:stack-in-card" to """
             {
               "keys": ["cards", "keep", "keep.background", "keep.border_radius", "keep.box_shadow", "keep.margin", "keep.outer_padding", "mode", "title"],
-              "values": {"mode": ["vertical", "horizontal"]}
+              "values": {"mode": {"allowed": ["vertical", "horizontal"]}}
             }
         """.trimIndent(),
     )

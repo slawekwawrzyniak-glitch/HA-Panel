@@ -18,4 +18,14 @@ class CardSpecsTest {
         for (t in FeatureRegistry.ALL) for ((type, spec) in t.specs) try { JSONArray(spec) } catch (e: Exception) { bad += "$type: ${e.message}" }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
+
+    /** ab 3.4.6b5 (HA-Panel#86): every "values" rule is an object ({"allowed": [...]} etc.); a plain list broke the dashboard check. */
+    @Test fun allValueRulesAreObjects() {
+        val bad = mutableListOf<String>()
+        for (t in CardRegistry.ALL) for ((type, spec) in t.specs) {
+            val v = runCatching { JSONObject(spec).optJSONObject("values") }.getOrNull() ?: continue
+            for (k in v.keys()) if (v.optJSONObject(k) == null) bad += "$type: values.$k"
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
 }

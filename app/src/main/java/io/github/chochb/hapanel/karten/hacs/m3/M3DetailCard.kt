@@ -339,8 +339,9 @@ object M3DetailCard : CardType {
             }
         }
 
+        val ctrlOwn = p.owned()  // ab 3.4.6b8 (HA-Panel#88): Anmeldungen der eingebetteten Steuerkarte
         render = render@{
-            f.removeAllViews()
+            f.removeAllViews(); p.release(ctrlOwn)
             val st = p.state(entity)
             if (st == null) { f.add(M3.text(ctx, 14f, 400).apply { text = "$entity – ${t("detail_unavailable")}"; alpha = 0.6f }); return@render }
             val k = kind(entity, st, overrides) ?: "states"
@@ -353,7 +354,7 @@ object M3DetailCard : CardType {
             card.optJSONObject("control_options")?.optJSONObject(dom)?.let { o -> if (ctrlCfg != null) { val ty = ctrlCfg.opt("type"); val en = ctrlCfg.opt("entity")
                 val ks = o.keys(); while (ks.hasNext()) { val k2 = ks.next(); ctrlCfg.put(k2, o.get(k2)) }; ctrlCfg.put("type", ty); ctrlCfg.put("entity", en) } }
             var embedded: View? = null
-            if (ctrlCfg != null) { try { embedded = Cards.create(ctrlCfg, p) } catch (e: Exception) { } }
+            if (ctrlCfg != null) { try { embedded = p.within(ctrlOwn) { Cards.create(ctrlCfg, p) } } catch (e: Exception) { } }
 
             // Kopf
             val (en, dn, an) = Registry.nameParts(entity)

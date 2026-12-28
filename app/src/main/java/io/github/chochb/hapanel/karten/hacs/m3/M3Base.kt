@@ -457,17 +457,19 @@ class M3Frame(val p: Panel, val card: JSONObject, defRadius: Float = M3.R_CARD, 
     }
 
     private var surfFill: Int? = null
+    private var surfOpaque = false
     private var surfBorder: Int? = null
     private fun applyBg() {
         if (grouped) return
-        val fc = surfFill?.let { if (glassOn) HaUi.alpha(it, 0.55f) else it } ?: fillColor
+        val fc = surfFill?.let { if (glassOn && !surfOpaque) HaUi.alpha(it, 0.55f) else it } ?: fillColor
         background = CardSurface(fc, radii[0], 1, surfBorder ?: 0x40646464, emptyList(), resources.displayMetrics.density, glassOn)
     }
 
     /** Fläche/Rand umfärben (z. B. Raumkarte belegt), null = Standard. */
-    fun bindSurface(fill: Int?, border: Int?) {
-        if (fill == surfFill && border == surfBorder) return
-        surfFill = fill; surfBorder = border; applyBg()
+    /** opaque: Fläche auch auf Glas deckend (m3-media active_fill, ab 3.4.6rc1). */
+    fun bindSurface(fill: Int?, border: Int?, opaque: Boolean = false) {
+        if (fill == surfFill && border == surfBorder && opaque == surfOpaque) return
+        surfFill = fill; surfBorder = border; surfOpaque = opaque; applyBg()
     }
 }
 

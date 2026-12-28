@@ -149,7 +149,7 @@ internal fun MainActivity.registerDevice(c: HaClient, withCaps: Boolean = true, 
                 handler.postDelayed({ reportBtProxy() }, 1500)
             }
             // ab 1.94 (HP-085): Sprachassistent (Integration ab 0.46.0)
-            "voice_config" -> runOnUiThread { ev.optJSONObject("config")?.let { Voice.configure(it) } }
+            "voice_config" -> runOnUiThread { ev.optJSONObject("config")?.let { Voice.configure(it) }; VoiceTimers.resend() }
             // ab 3.2b1 (HA-Panel#48): Ton vorhören aus der Konfigseite
             "voice_preview" -> runOnUiThread { Voice.preview(ev.optString("tone", "blip"), ev.optInt("volume", 70)) }
             // ab 2.16 (HP-043): Bildschirmschoner (Integration ab 0.55.0)
@@ -190,6 +190,11 @@ internal fun MainActivity.registerDevice(c: HaClient, withCaps: Boolean = true, 
             "voice_announce" -> runOnUiThread { onVoiceAnnounce(ev) }
             // ab 3.4b1: Sprach-Timer (Integration ab 3.2.0b1)
             "voice_timer" -> runOnUiThread { VoiceTimers.onEvent(this, ev) }
+            // ab 3.4.6rc4: lokaler Timer per Aktion hapanel.start_timer bzw. Taste an einem gespiegelten Timer (Integration ab 3.2.7b3)
+            "timer_start" -> runOnUiThread { VoiceTimers.startLocal(ev.optInt("duration", 300), ev.optString("name")) }
+            "timer_action" -> runOnUiThread {
+                VoiceTimers.localAction(ev.optString("id"), ev.optString("action"), if (ev.has("duration")) ev.optInt("duration") else null)
+            }
             // ab 1.93 (HP-086): in HA abgewählte Funktionen (Integration ab 0.45.0)
             // ab 2.32: threshold of a reflectance proximity sensor (NSPanel Pro; Integration ab 1.1.0)
             "set_proximity" -> {

@@ -100,7 +100,7 @@ class MainActivity : Activity(), HaClient.Listener {
         Screen.onWake = { handler.post { MoreInfo.current?.dismiss(); leaveTempDashboard(); wakeView()?.let { if (viewIndex != it) { lastSwipeDir = 0; viewIndex = it; viewExplicit = false; navPending = true; render() } } } }
         // ab 2.16 (HP-043): Bildschirmschoner-Ansicht
         Saver.attach(this)
-        Screen.onSaver = { show -> handler.post { if (show) { leaveTempDashboard(); Saver.show(this) } else Saver.hide(this) } }
+        Screen.onSaver = { show -> handler.post { if (show) { leaveTempDashboard(); Saver.show(this) } else { val keep = Screen.saverKeepPage; Screen.saverKeepPage = false; Saver.hide(this, restore = !keep) } } }
         if (Screen.saverShown) handler.post { Saver.show(this) }
         // ab 2.22: Tippen im Schoner auf Wetter/Wiedergabe → Details der Entität
         // ab 2.47 (HP-116): Live-Badges im Schoner zuerst
@@ -197,8 +197,10 @@ class MainActivity : Activity(), HaClient.Listener {
                 super.dispatchTouchEvent(c); c.recycle(); return true
             }
         }
-        TouchSound.onTouch(window.decorView, ev)  // ab 2.54b10: Tippton
-        return super.dispatchTouchEvent(ev)
+        // ab 3.4.6b3 (HP-157): knapp neben kleine Elemente getippt → Berührung dorthin verschieben
+        val e = TapAssist.adjust(findViewById(android.R.id.content), ev)
+        TouchSound.onTouch(window.decorView, e)  // ab 2.54b10: Tippton
+        return try { super.dispatchTouchEvent(e) } finally { if (e !== ev) e.recycle() }
     }
 
     /** ab 2.48b2 (#15): in original-interface mode a HOME start goes to the stored original home. True if handed over. */
@@ -218,6 +220,8 @@ class MainActivity : Activity(), HaClient.Listener {
         setIntent(intent)
         if (HwSim.handle(intent)) return
         if (toOriginalHome(intent)) { moveTaskToBack(true); return }   // ab 2.48b2 (#15)
+        // ab 3.4.6b3 (HP-157): Tippflächen sichtbar machen (adb … --ez tap_debug true|false)
+        if (intent.hasExtra("tap_debug")) { TapAssist.debug(findViewById(android.R.id.content), intent.getBooleanExtra("tap_debug", false)); return }
         if (intent.getBooleanExtra("dump", false)) { window.decorView.post { dump(window.decorView, 0) }; return }
         // ab 3.4.1b7: Zusammenspiel-Diagnose (--ei probe 10): Bilder, Layouts, Flächen benannter Teile, rohe IDs
         if (intent.hasExtra("probe")) { probe(intent.getIntExtra("probe", 10).coerceIn(0, 60)); return }
@@ -883,6 +887,7 @@ class MainActivity : Activity(), HaClient.Listener {
         Debug.attach(frame)
         val tRender = android.os.SystemClock.uptimeMillis()
         setContentView(frame)
+        Saver.reattachPageFx(this)  // ab 3.4.6b7: Glas-Wetter über dem Dashboard-Schoner bleibt obenauf
         SwipeNotch.adopt(frame)  // ab 2.01 (HP-068): Notch bleibt nach dem Umblättern stehen
         Perf.firstDraw(frame, "show view=$viewIndex", tRender)
         // gelesene Theme-Variablen wachsen mit dem Aufbau: Stand verzögert melden
@@ -1126,6 +1131,7 @@ class MainActivity : Activity(), HaClient.Listener {
     }
 
     override fun onSubscriptionFailed(subId: Int, error: JSONObject) {
+        if (Saver.agendaSubscriptionFailed(subId, error)) return
         if (panels().none { it.subscriptionFailed(subId, error) }) AppLog.add("Abo abgelehnt: " + error.optString("message").ifEmpty { error.optString("code", "?") })
     }
 

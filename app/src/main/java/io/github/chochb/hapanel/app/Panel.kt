@@ -26,6 +26,38 @@ class Panel(val act: MainActivity) : StateSource {
 
     /** Aktiver Geltungsbereich (Pop-up): Registrierungen werden beim Schliessen entfernt. */
     var scope: MutableList<() -> Unit>? = null
+
+    /**
+     * ab 3.4.6b8 (HA-Panel#88): Abmeldungen einer inneren Karte, die ihre Elternkarte immer wieder neu aufbaut
+     * (button-card custom_fields, entity-filter, Auto-Bereiche …). Ohne sie blieben Rückrufe und Views jedes
+     * alten Aufbaus bis zum Neuaufbau der Ansicht angemeldet. Anders als ein Pop-up-Bereich (persistent = false)
+     * werden Abos auf der Ansicht nach einem Reconnect neu angelegt.
+     */
+    class Owned(val persistent: Boolean) : ArrayList<() -> Unit>()
+
+    /** Neuer Bereich für eine innere Karte; ein umgebender Bereich (Pop-up) gibt ihn beim Schließen mit frei. */
+    fun owned(): Owned {
+        val outer = scope
+        val own = Owned(outer == null || (outer is Owned && outer.persistent))
+        outer?.add { release(own) }
+        return own
+    }
+
+    /** Meldet alles ab, was in [own] angemeldet wurde; der Bereich bleibt danach wiederverwendbar. */
+    fun release(own: MutableList<() -> Unit>) {
+        val l = own.toList(); own.clear()
+        l.forEach { it() }
+    }
+
+    /** Baut [f] im Bereich [own] auf (Registrierungen landen dort statt dauerhaft in der Ansicht). */
+    inline fun <T> within(own: MutableList<() -> Unit>, f: () -> T): T {
+        val prev = scope
+        scope = own
+        try { return f() } finally { scope = prev }
+    }
+
+    /** Bequem für Neuaufbau: alten Aufbau freigeben, dann [f] im selben Bereich neu aufbauen. */
+    inline fun <T> rebuildIn(own: MutableList<() -> Unit>, f: () -> T): T { release(own); return within(own, f) }
     /** Wird nach ausgefuehrten Aktionen aufgerufen (Pop-up mit close_on_click). */
     var afterAction: (() -> Unit)? = null
     /** Aufbau einer Ansicht: nimmt schwebende Fußleisten (Bubble sub-buttons footer_mode) entgegen; null in Pop-ups. */
@@ -82,6 +114,17 @@ class Panel(val act: MainActivity) : StateSource {
         val sn = Theme.snapshot()
         val make: (HaClient) -> Int = if (sn.empty) make0 else ({ c -> Theme.withScopes(sn) { make0(c) } })
         val sc = scope
+        if (sc is Owned && sc.persistent) {
+            // innere Karte auf der Ansicht: wie sonst mit Neuanlage nach Reconnect, aber abmeldbar
+            subMakers += make
+            client?.let { c -> start(c, make, 0) }
+            sc.add {
+                subMakers.remove(make)
+                val ids = subOrigin.filterValues { it.first === make }.keys
+                for (id in ids) { client?.unsubscribe(id); subIds.remove(id); subOrigin.remove(id) }
+            }
+            return
+        }
         if (sc != null) {
             // Pop-up: nur solange offen, ohne Neuanlage nach Reconnect
             val id = client?.let { make(it) } ?: -1

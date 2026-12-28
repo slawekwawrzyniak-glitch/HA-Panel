@@ -93,6 +93,10 @@ object BtProxy {
     private const val PREEMPTIVE_RESTART_MS = 15 * 60_000L
     private const val PING_IDLE_MS = 60_000L
     private const val PING_DEAD_MS = 95_000L
+    /** HA abonniert die Zustände als letzten Schritt seiner Einrichtung. Bleibt das aus, hängt HA
+     *  (z. B. Rennen beim HA-Start: Plattform-Weiterleitung schlägt fehl, Verbindung bleibt halb offen,
+     *  Timer-Liste/Satellit nicht verfügbar). Dann schließen, HA verbindet sich selbst neu. */
+    internal const val SETUP_TIMEOUT_MS = 120_000L
     private const val SCAN_BUDGET = 4
     private const val SCAN_WINDOW_MS = 30_000L
     private const val IDLE_STOP_MS = 120_000L
@@ -424,6 +428,7 @@ object BtProxy {
         @Volatile var pingSent = 0L
         private var pingTask: ScheduledFuture<*>? = null
         private var flushTask: ScheduledFuture<*>? = null
+        private var setupTask: ScheduledFuture<*>? = null
         private val batch = ArrayList<ByteArray>()
         private var dropped = 0L
         private var lastDropLog = 0L
@@ -431,7 +436,8 @@ object BtProxy {
         fun run() {
             executor.execute { writeLoop() }
             pingTask = scheduler.scheduleWithFixedDelay({ ping() }, 30, 30, TimeUnit.SECONDS)
-            if (closed.get()) pingTask?.cancel(false)
+            setupTask = scheduler.schedule({ checkSetup() }, SETUP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            if (closed.get()) { pingTask?.cancel(false); setupTask?.cancel(false) }
             clientAddr = socket.inetAddress?.hostAddress
             if (enabled) status = "verbunden"
             try {
@@ -457,6 +463,13 @@ object BtProxy {
                     }
                 }
             }
+        }
+
+        /** Einrichtung nicht abgeschlossen (keine Zustands-Anmeldung): Sitzung schließen. */
+        internal fun checkSetup() {
+            if (closed.get() || statesWanted) return
+            AppLog.add("ESPHome: HA-Einrichtung nach ${SETUP_TIMEOUT_MS / 1000} s nicht abgeschlossen, Verbindung neu")
+            close("Einrichtung unvollständig")
         }
 
         private fun ping() {
@@ -485,7 +498,7 @@ object BtProxy {
                 MSG_DEVICE_INFO_REQUEST -> send(MSG_DEVICE_INFO_RESPONSE, deviceInfo())
                 MSG_CAPABILITIES_REQUEST -> send(MSG_CAPABILITIES_RESPONSE, capabilities())
                 MSG_WIZARD_REQUEST -> send(MSG_WIZARD_RESPONSE, ByteArrayOutputStream().also { o -> Proto.bytes(o, 1, Proto.zstdRaw(wizardJson())) }.toByteArray())
-                MSG_SUBSCRIBE_STATES -> { statesWanted = true; sendSwitchState() }
+                MSG_SUBSCRIBE_STATES -> { statesWanted = true; setupTask?.cancel(false); sendSwitchState() }
                 MSG_SWITCH_COMMAND -> {
                     val f = Proto.fields(payload)
                     if (f.firstOrNull { it.field == 1 }?.num?.toInt() == KEY_BT_SWITCH) switchFromHa(f.firstOrNull { it.field == 2 }?.bool ?: false)
@@ -552,7 +565,7 @@ object BtProxy {
             if (closed.getAndSet(true)) return
             out.offer(SENTINEL)
             runCatching { socket.close() }
-            pingTask?.cancel(false); flushTask?.cancel(false)
+            pingTask?.cancel(false); flushTask?.cancel(false); setupTask?.cancel(false)
             Log.i(TAG, "Sitzung zu: $why")
         }
     }

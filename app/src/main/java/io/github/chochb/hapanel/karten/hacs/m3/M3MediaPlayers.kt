@@ -12,8 +12,19 @@ import org.json.JSONObject
  * `hide_when_idle`. Die eigentliche Karte baut [M3MediaCard] für den gerade gezeigten Player; diese Hülle wählt ihn
  * (gewählt, sonst der spielende), zeigt „+N“ und öffnet per Halten oder „+N“ die Liste (wechseln, koppeln,
  * Gruppenlautstärke). Ab 3.1b1.
+ * Ab 3.4.6rc1 steht „+N“ wie im Original neben dem Gerätenamen der inneren Karte ([Hook]) statt rechts oben über
+ * den Tasten.
  */
 object M3MediaPlayers {
+    /** „+N“ für die innere Karte: Text, ob ein anderer Player spielt (busy), Menü öffnen. */
+    class Hook {
+        var text: String? = null; var busy = false
+        var open: () -> Unit = {}
+        private val listeners = ArrayList<() -> Unit>()
+        fun listen(l: () -> Unit) { listeners += l; l() }
+        fun changed() { listeners.forEach { it() } }
+    }
+
     private const val GROUPING = 524288
     private val ACTIVE = setOf("playing", "paused", "buffering")
     const val INNER = "_m3_players_inner"
@@ -44,17 +55,16 @@ object M3MediaPlayers {
     private fun canGroup(p: Panel, id: String): Boolean { val s = p.state(id) ?: return false
         return s.state != "unavailable" && (s.attrs.optInt("supported_features", 0) and GROUPING) != 0 }
 
-    fun wrap(card: JSONObject, p: Panel, build: (JSONObject) -> View?): View {
+    fun wrap(card: JSONObject, p: Panel, build: (JSONObject, Hook) -> View?): View {
         val ctx = p.act
         val all = list(card)
         val box = FrameLayout(ctx)
         var picked: String? = null
         var pickedPlayed = false
         var shown: String? = null
-        val more = M3.text(ctx, 12f, 700).apply { gravity = Gravity.CENTER; setPadding(ctx.dpi(10), 0, ctx.dpi(10), 0)
-            background = M3.rounded(M3.tint(C.TEXT, 10f), 12f, ctx) }
+        val hook = Hook()
         lateinit var openMenu: () -> Unit
-        more.setOnClickListener { openMenu() }
+        hook.open = { openMenu() }
 
         // hide_when_idle: sichtbar bei Wiedergabe/Pause/Puffern; „idle“ nur mit Rest in der Warteschlange (einmal je Stopp)
         var idleKey: String? = null; var idleQueue: Boolean? = null
@@ -87,10 +97,14 @@ object M3MediaPlayers {
                 shown = cur
                 val c2 = JSONObject(card.toString()).put("entity", cur).put(INNER, true)
                 box.removeAllViews()
-                build(c2)?.let { box.addView(it, FrameLayout.LayoutParams(-1, -2)) }
-                if (r.size > 1) box.addView(more, FrameLayout.LayoutParams(-2, ctx.dpi(24), Gravity.TOP or Gravity.END).apply { topMargin = ctx.dpi(10); marginEnd = ctx.dpi(10) })
+                build(c2, hook)?.let { box.addView(it, FrameLayout.LayoutParams(-1, -2)) }
             }
-            more.text = "+${r.size - 1}"
+            // renderMorePlayers: +Anzahl weiterer Zeilen, sonst Mitglieder der eigenen Gruppe; busy = ein anderer spielt (#158)
+            val members = group(p, cur).filter { it != cur }.size
+            val n = if (r.size - 1 > 0) r.size - 1 else members
+            hook.text = if (n > 0) "+$n" else null
+            hook.busy = r.any { it != cur && p.state(it)?.state == "playing" }
+            hook.changed()
             applyHidden()
         }
         openMenu = {

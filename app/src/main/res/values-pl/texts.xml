@@ -197,6 +197,11 @@
     <string name="timer_duration" formatted="false">"Czas trwania"</string>
     <string name="timer_name" formatted="false">"Nazwa"</string>
     <string name="timer_start" formatted="false">"Start"</string>
+    <string name="timer_start_title" formatted="false">"Uruchom minutnik"</string>
+    <string name="timer_plus5" formatted="false">"+5 min"</string>
+    <string name="timer_stop" formatted="false">"Zatrzymaj"</string>
+    <string name="timer_remaining" formatted="false">"Pozostały czas"</string>
+    <string name="timer_apply" formatted="false">"Zastosuj"</string>
     <string name="timer_unavailable" formatted="false">"Niedostępny"</string>
     <string name="timer_entity_missing" formatted="false">"Podaj encję z domeny timer_list"</string>
     <string name="tbl_battery_discharged" formatted="false">"Bateria rozładowana"</string>
@@ -226,4 +231,6 @@
     <string name="timer_default" formatted="false">"Minutnik"</string>
     <string name="timer_done" formatted="false">"%1$s zakończony"</string>
     <string name="timer_tap_close" formatted="false">"Dotknij, aby zamknąć"</string>
+    <string name="timer_voice" formatted="false">"Minutnik głosowy"</string>
+    <string name="timer_paused" formatted="false">"Wstrzymany"</string>
 </resources>

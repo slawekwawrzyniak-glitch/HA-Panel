@@ -187,6 +187,8 @@ object ButtonCustomCard : CardType {
         private var varResolving = false
         private val bound = HashSet<String>().apply { eid?.let { add(it) } }
         private val pendingBind = LinkedHashSet<String>()
+        /** ab 3.4.6b8 (HA-Panel#88): Anmeldungen aus custom_fields-Karten und Live-Kamera je Zeichnen; vor jedem Neuzeichnen frei. */
+        private val inner = p.owned()
 
         init {
             clipChildren = true
@@ -480,7 +482,9 @@ object ButtonCustomCard : CardType {
             return out
         }
 
-        private fun renderInner() {
+        private fun renderInner() = p.rebuildIn(inner) { drawInner() }
+
+        private fun drawInner() {
             removeAllViews(); anim?.cancel(); anim = null; CardAnims.animator(this, null)
             val s = st()
             // hidden (Wert oder Vorlage)

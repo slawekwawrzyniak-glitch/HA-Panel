@@ -59,6 +59,7 @@ object HomeiiFlowCard : CardType {
               "keys": [
                 "entity",
                 "card_id",
+                "active_player_helper_follow",
                 "homeii_engine_instance_id",
                 "homeii_engine_profile_id",
                 "homeii_engine_mode",
@@ -409,6 +410,8 @@ object HomeiiFlowCard : CardType {
 
     /** Gewählter Player je Karte (card_id bzw. Konfiguration), bleibt beim Neuaufbau der Ansicht. */
     val selected = HashMap<String, String>()
+    /** active_player_helper_follow: zuletzt befolgter Helferwert je Karte; neue Ansicht derselben Karte wählt nicht erneut. */
+    val helperSeen = HashMap<String, String>()
 
     /** Für lrclib.net (Liedtexte, nur mit lrclib_lyrics_enabled). */
     val http by lazy { okhttp3.OkHttpClient() }
@@ -435,6 +438,12 @@ private class HomeiiView(private val p: Panel, private val card: JSONObject) : F
     private var watched = emptySet<String>()
     private var lastPlayersLoad = 0L
     private var lastContent: String? = null
+    /** active_player_helper_follow: eigene Abmeldungen (clearWatches räumt nur die Player-Bindungen). */
+    private val helperUnbinds = ArrayList<() -> Unit>()
+    private var helperValue: String? = null
+    private var helperApplied: String?
+        get() = HomeiiFlowCard.helperSeen[key]
+        set(v) { if (v == null) HomeiiFlowCard.helperSeen.remove(key) else HomeiiFlowCard.helperSeen[key] = v }
 
     val player: HomeiiFlow.Player? get() = players.firstOrNull { it.id == playerId } ?: players.firstOrNull()
 
@@ -491,6 +500,7 @@ private class HomeiiView(private val p: Panel, private val card: JSONObject) : F
             players = HomeiiFlow.ordered(HomeiiFlow.parsePlayers(r), card)
             if (playerId == null || players.none { it.id == playerId }) playerId = HomeiiFlow.pickDefault(players, card)
             watchPlayers()
+            applyHelper()
             render()
             if (queue == null || screenKind == "queue") loadQueue()
             loadRadio()
@@ -761,6 +771,21 @@ private class HomeiiView(private val p: Panel, private val card: JSONObject) : F
             if (t >= 0) watches += t
             p.bind(id, unbinds) { if (isAttachedToWindow) onLive(id) }
         }
+    }
+
+    /** active_player_helper_follow: Änderungen am input_text-Helfer (z. B. von einem anderen Dashboard) wählen den Player. */
+    private fun watchHelper() {
+        val h = card.optString("active_player_helper_entity")
+        if (!card.optBoolean("active_player_helper_follow") || !h.startsWith("input_text.")) return
+        helperUnbinds.forEach { it() }; helperUnbinds.clear()
+        p.bind(h, helperUnbinds) { if (isAttachedToWindow) { helperValue = p.state(h)?.state; applyHelper() } }
+    }
+
+    private fun applyHelper() {
+        val v = helperValue ?: return
+        if (v == helperApplied || players.isEmpty()) return
+        helperApplied = v
+        HomeiiFlow.followTarget(card, v, players, playerId)?.let { select(it) }
     }
 
     private fun clearWatches() {
@@ -2373,6 +2398,7 @@ private class HomeiiView(private val p: Panel, private val card: JSONObject) : F
         subscribe()
         loadPlayers(true)
         if (players.isNotEmpty()) watchPlayers()
+        watchHelper()
         if (syncScope != null) { removeCallbacks(radioTick); postDelayed(radioTick, 20_000) }
     }
 
@@ -2382,6 +2408,7 @@ private class HomeiiView(private val p: Panel, private val card: JSONObject) : F
         closeQuickPlay()
         if (subId >= 0) { p.client?.unsubscribe(subId); subId = -1 }
         clearWatches()
+        helperUnbinds.forEach { it() }; helperUnbinds.clear()
     }
 
     init {

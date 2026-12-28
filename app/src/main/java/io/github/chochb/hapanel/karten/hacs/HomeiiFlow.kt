@@ -77,6 +77,20 @@ object HomeiiFlow {
         }
     }
 
+    /**
+     * ab 3.4.6b5: active_player_helper_follow (homeii-music-flow 6.5.2, r11a/homeii-music-flow#123). Der Wert des
+     * input_text-Helfers (active_player_helper_entity) wählt einen angezeigten, verfügbaren Player; leer, unknown,
+     * unavailable, ausgeschlossene/nicht angezeigte Player und der schon gewählte ergeben null (nichts tun).
+     * Wiedergabe und Warteschlangen bleiben unberührt. Schreiben des Helfers bleibt wie bisher aus (superfluous).
+     */
+    fun followTarget(card: JSONObject, value: String?, players: List<Player>, current: String?): String? {
+        if (!card.optBoolean("active_player_helper_follow")) return null
+        if (!card.optString("active_player_helper_entity").startsWith("input_text.")) return null
+        val v = value?.trim().orEmpty()
+        if (v.isEmpty() || v == "unknown" || v == "unavailable" || v == current) return null
+        return players.firstOrNull { it.id == v && it.available }?.id
+    }
+
     /** Vorgabe-Player: pinned_player_master/entity, sonst entity (wenn vorhanden), sonst erster spielende, sonst erster verfügbare. */
     fun pickDefault(players: List<Player>, card: JSONObject): String? {
         if (players.isEmpty()) return null
